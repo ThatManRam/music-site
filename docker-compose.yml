@@ -1,0 +1,17 @@
+services:
+  music:
+    build: .
+    ports:
+      - "5000:5000"
+    env_file: .env
+    environment:
+      # Container-internal paths override any host paths set in .env
+      MUSIC_STATE_DIR: /data/state
+      MUSIC_PATHS: /music
+      MUSIC_DENO_PATH: /usr/local/bin/deno
+      # Browser cookies aren't available in the container
+      MUSIC_YOUTUBE_BROWSER: firefox
+    volumes:
+      - ./state:/data/state
+      - ${MUSIC_HOST_DIR:-./music}:/music
+    restart: unless-stopped

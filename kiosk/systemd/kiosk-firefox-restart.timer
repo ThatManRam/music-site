@@ -1,0 +1,11 @@
+[Unit]
+Description=Restart kiosk Firefox every 3 days
+
+[Timer]
+# 04:00 on days 1, 4, 7, ... of each month (roughly every 3 days).
+OnCalendar=*-*-01/3 04:00:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

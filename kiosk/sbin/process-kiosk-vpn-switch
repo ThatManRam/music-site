@@ -1,0 +1,70 @@
+#!/bin/bash
+# Switch ProtonVPN to a random server.
+#   (no args)  process a request queued by the kiosk web page
+#   auto       self-heal: pick a new server with the current protocol
+set -euo pipefail
+
+REQUEST_DIR="/run/kiosk-vpn-request"
+STATE_DIR="/run/kiosk-status"
+SWITCH_MARKER="$STATE_DIR/switching"
+
+mkdir -p "$STATE_DIR"
+chmod 755 "$STATE_DIR"
+
+# Serialize page requests and automatic heals.
+exec 8>"$STATE_DIR/.switch.lock"
+flock -w 120 8
+
+protocol=""
+
+if [ "${1:-}" = "auto" ]; then
+    protocol="$(cat /run/proton-protocol 2>/dev/null || true)"
+    case "$protocol" in tcp|udp) ;; *) protocol="udp" ;; esac
+else
+    # The web server removes old markers before creating the new one.
+    if [ -e "$REQUEST_DIR/udp" ]; then
+        protocol="udp"
+    elif [ -e "$REQUEST_DIR/tcp" ]; then
+        protocol="tcp"
+    fi
+
+    rm -f "$REQUEST_DIR/tcp" "$REQUEST_DIR/udp"
+
+    case "$protocol" in
+        tcp|udp) ;;
+        *)
+            echo "No valid VPN switch request found." >&2
+            exit 0
+            ;;
+    esac
+fi
+
+echo "Switching ProtonVPN to a random $protocol profile."
+
+printf '%s\n' "$protocol" > "$SWITCH_MARKER"
+finish() {
+    rm -f "$SWITCH_MARKER"
+    /usr/local/sbin/update-kiosk-vpn-status || true
+}
+trap finish EXIT
+/usr/local/sbin/update-kiosk-vpn-status || true
+
+# Update the active profile and firewall first, while the current tunnel
+# is still alive. Then restart OpenVPN using the newly selected profile.
+/usr/local/sbin/select-proton-vpn "$protocol"
+
+systemctl restart openvpn-client@proton.service
+rm -f "$STATE_DIR/connected_since"
+
+# Wait (up to ~45s) for traffic to flow so the kiosk page updates promptly.
+for _ in $(seq 1 15); do
+    gw="$(ip -4 route show dev tun0 2>/dev/null |
+          awk '{ for (i = 1; i < NF; i++) if ($i == "via") { print $(i + 1); exit } }' || true)"
+    if [ -n "$gw" ] && ping -n -q -c 1 -W 2 -I tun0 "$gw" >/dev/null 2>&1; then
+        echo "New tunnel is up."
+        exit 0
+    fi
+    sleep 1
+done
+
+echo "New tunnel did not respond yet; health checks will keep watching." >&2

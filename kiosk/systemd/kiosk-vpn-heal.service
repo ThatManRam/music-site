@@ -1,0 +1,8 @@
+[Unit]
+Description=Self-heal kiosk VPN by switching to a new server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/process-kiosk-vpn-switch auto

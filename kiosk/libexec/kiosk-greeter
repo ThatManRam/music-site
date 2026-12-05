@@ -1,0 +1,211 @@
+#!/usr/bin/python3
+"""Minimal LightDM greeter with an animated GIF background.
+
+lightdm-gtk-greeter can only show the first frame of a GIF, so this greeter
+plays the animation itself behind a small login card. If it cannot start for
+any reason it hands over to the stock greeter, so the login screen always appears.
+"""
+import os
+import sys
+
+STOCK_GREETER = "/usr/sbin/lightdm-gtk-greeter"
+GIF = os.environ.get("KIOSK_GREETER_GIF", "/usr/local/share/kiosk/greeter/heatwave.gif")
+DEFAULT_USER = "kiosk"
+os.environ.setdefault("NO_AT_BRIDGE", "1")
+
+
+def fall_back(reason):
+    sys.stderr.write(f"kiosk-greeter: {reason}; starting {STOCK_GREETER}\n")
+    os.execv(STOCK_GREETER, [STOCK_GREETER])
+
+
+try:
+    import gi
+
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("GdkPixbuf", "2.0")
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("LightDM", "1")
+    from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, LightDM
+except Exception as exc:  # missing typelibs/bindings
+    fall_back(f"import failed: {exc}")
+
+CSS = b"""
+.card { background: rgba(14, 4, 4, 0.72); border-radius: 18px; padding: 30px; border: 1px solid rgba(255, 160, 80, 0.35); }
+.title { color: #fff3e6; font-size: 28px; font-weight: 700; }
+.subtitle { color: #ffc9a0; }
+.card entry { background: rgba(0, 0, 0, 0.45); color: #ffffff; border-radius: 10px; min-height: 22px;
+              padding: 8px 12px; border: 1px solid rgba(255, 170, 100, 0.45); }
+.card entry:focus { border-color: #ff8a1f; }
+.login { background-image: linear-gradient(135deg, #ff7a1a, #e8381a); color: #ffffff; border: none;
+         border-radius: 10px; padding: 10px; font-weight: 700; text-shadow: none; }
+.message { color: #ffb4a8; }
+.power { background-image: none; background-color: rgba(0, 0, 0, 0.45); color: #ffd9bd; border: none;
+         border-radius: 8px; padding: 6px 14px; text-shadow: none; }
+"""
+
+
+class Greeter(Gtk.Window):
+    def __init__(self, daemon):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.daemon = daemon
+        self.password = None
+        self.animation = None
+        self.iterator = None
+
+        Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        monitor = Gdk.Display.get_default().get_monitor(0).get_geometry()
+        self.set_decorated(False)
+        self.set_default_size(monitor.width, monitor.height)
+        self.move(monitor.x, monitor.y)
+
+        try:
+            self.animation = GdkPixbuf.PixbufAnimation.new_from_file(GIF)
+            self.iterator = self.animation.get_iter(None)
+        except GLib.Error as exc:
+            sys.stderr.write(f"kiosk-greeter: cannot load {GIF}: {exc.message}\n")
+
+        overlay = Gtk.Overlay()
+        backdrop = Gtk.DrawingArea()
+        backdrop.connect("draw", self.draw_backdrop)
+        overlay.add(backdrop)
+        overlay.add_overlay(self.build_card())
+        overlay.add_overlay(self.build_power_buttons())
+        self.add(overlay)
+        self.show_all()
+        (self.pass_entry if self.user_entry.get_text() else self.user_entry).grab_focus()
+
+        daemon.connect("show-prompt", self.on_prompt)
+        daemon.connect("show-message", self.on_message)
+        daemon.connect("authentication-complete", self.on_auth_complete)
+        if self.iterator:
+            GLib.timeout_add(max(self.iterator.get_delay_time(), 20), self.next_frame, backdrop)
+
+    # ---- widgets ----------------------------------------------------------
+    def build_card(self):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card.get_style_context().add_class("card")
+        card.set_halign(Gtk.Align.CENTER)
+        card.set_valign(Gtk.Align.CENTER)
+        card.set_size_request(380, -1)
+
+        title = Gtk.Label(label="Welcome")
+        title.get_style_context().add_class("title")
+        subtitle = Gtk.Label(label=LightDM.get_hostname())
+        subtitle.get_style_context().add_class("subtitle")
+        card.pack_start(title, False, False, 0)
+        card.pack_start(subtitle, False, False, 8)
+
+        self.user_entry = Gtk.Entry(placeholder_text="Username", text=self.initial_user())
+        self.pass_entry = Gtk.Entry(placeholder_text="Password", visibility=False)
+        self.user_entry.connect("activate", lambda *_: self.pass_entry.grab_focus())
+        self.pass_entry.connect("activate", self.on_login)
+        self.message = Gtk.Label(label="", wrap=True)
+        self.message.get_style_context().add_class("message")
+        self.button = Gtk.Button(label="Sign in")
+        self.button.get_style_context().add_class("login")
+        self.button.connect("clicked", self.on_login)
+        for widget in (self.user_entry, self.pass_entry, self.message, self.button):
+            card.pack_start(widget, False, False, 0)
+        return card
+
+    def build_power_buttons(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.set_halign(Gtk.Align.END)
+        box.set_valign(Gtk.Align.END)
+        box.set_border_width(20)
+        for label, can, action in (("Restart", LightDM.get_can_restart, LightDM.restart),
+                                   ("Shut down", LightDM.get_can_shutdown, LightDM.shutdown)):
+            if can():
+                button = Gtk.Button(label=label)
+                button.get_style_context().add_class("power")
+                button.connect("clicked", lambda _b, act=action: act())
+                box.pack_start(button, False, False, 0)
+        return box
+
+    def initial_user(self):
+        hint = self.daemon.get_select_user_hint()
+        if hint:
+            return hint
+        names = [u.get_name() for u in LightDM.UserList.get_instance().get_users()]
+        return DEFAULT_USER if DEFAULT_USER in names or not names else names[0]
+
+    # ---- animation --------------------------------------------------------
+    def draw_backdrop(self, area, cr):
+        if not self.iterator:
+            cr.set_source_rgb(0.12, 0.02, 0.02)
+            cr.paint()
+            return True
+        frame = self.iterator.get_pixbuf()
+        cr.scale(area.get_allocated_width() / frame.get_width(),
+                 area.get_allocated_height() / frame.get_height())
+        Gdk.cairo_set_source_pixbuf(cr, frame, 0, 0)
+        cr.paint()
+        return True
+
+    def next_frame(self, backdrop):
+        self.iterator.advance(None)
+        backdrop.queue_draw()
+        GLib.timeout_add(max(self.iterator.get_delay_time(), 20), self.next_frame, backdrop)
+        return False
+
+    # ---- authentication ---------------------------------------------------
+    def set_busy(self, busy):
+        for widget in (self.user_entry, self.pass_entry, self.button):
+            widget.set_sensitive(not busy)
+
+    def on_login(self, *_):
+        user = self.user_entry.get_text().strip()
+        if not user:
+            self.user_entry.grab_focus()
+            return
+        self.password = self.pass_entry.get_text()
+        self.message.set_text("")
+        self.set_busy(True)
+        if self.daemon.get_in_authentication():
+            self.daemon.cancel_authentication()
+        self.daemon.authenticate(user)
+
+    def on_prompt(self, daemon, text, prompt_type):
+        if self.password is not None:
+            answer, self.password = self.password, None
+            daemon.respond(answer)
+        else:
+            self.message.set_text("Unexpected prompt from the login service.")
+
+    def on_message(self, daemon, text, message_type):
+        self.message.set_text(text)
+
+    def on_auth_complete(self, daemon):
+        self.pass_entry.set_text("")
+        if daemon.get_is_authenticated():
+            try:
+                daemon.start_session_sync(None)
+            except GLib.Error as exc:
+                self.message.set_text(f"Could not start the session: {exc.message}")
+            else:
+                return
+        else:
+            self.message.set_text("Sign-in failed. Check the username and password.")
+        self.password = None
+        self.set_busy(False)
+        self.pass_entry.grab_focus()
+
+
+def main():
+    daemon = LightDM.Greeter()
+    try:
+        daemon.connect_to_daemon_sync()
+        Greeter(daemon)
+    except Exception as exc:
+        fall_back(f"startup failed: {exc}")
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

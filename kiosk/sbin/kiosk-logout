@@ -1,0 +1,18 @@
+#!/bin/bash
+# End the kiosk user's graphical session and return to the LightDM greeter.
+#   kiosk-logout [button|idle]
+set -u
+
+reason="${1:-button}"
+rm -f /run/kiosk-session-request/logout
+
+found=false
+for id in $(loginctl list-sessions --no-legend 2>/dev/null | awk '$3 == "kiosk" { print $1 }'); do
+    [ "$(loginctl show-session "$id" -p Type --value 2>/dev/null)" = "x11" ] || continue
+    found=true
+    logger -t kiosk-logout "Logging out kiosk session $id (reason: $reason)."
+    loginctl terminate-session "$id"
+done
+
+[ "$found" = true ] || logger -t kiosk-logout "No kiosk session to log out (reason: $reason)."
+exit 0

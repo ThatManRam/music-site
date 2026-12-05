@@ -1,0 +1,23 @@
+[
+  {
+    "name": "LookMovie",
+    "url": "https://www.lookmovie2.to/",
+    "description": "Movies & TV shows",
+    "icon": "M",
+    "color": "#4285f4"
+  },
+  {
+    "name": "YouTube",
+    "url": "https://www.youtube.com/",
+    "description": "Watch videos",
+    "icon": "▶",
+    "color": "#ff0033"
+  },
+  {
+    "name": "Anime",
+    "url": "https://www.animepahe.pw/",
+    "description": "Stream anime",
+    "icon": "A",
+    "color": "#dddddd"
+  }
+]

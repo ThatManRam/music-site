@@ -973,6 +973,18 @@
                 currentMain.replaceWith(nextMain);
                 document.title = documentFromResponse.title;
 
+                // Each page keeps its own CSS (.song rows, forms, ...) in an
+                // inline <style>. Swap it along with <main>, keeping it ahead of
+                // the shared stylesheet, so a client-side navigation matches a
+                // full page load instead of showing the previous page's styles.
+                const sharedStylesheet = document.head.querySelector('link[rel="stylesheet"]');
+                for (const style of document.head.querySelectorAll("style")) {
+                    style.remove();
+                }
+                for (const style of documentFromResponse.head.querySelectorAll("style")) {
+                    document.head.insertBefore(document.importNode(style, true), sharedStylesheet);
+                }
+
                 for (const oldScript of Array.from(nextMain.querySelectorAll("script"))) {
                     const replacement = document.createElement("script");
                     for (const attribute of oldScript.attributes) {

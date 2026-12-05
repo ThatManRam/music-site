@@ -1,0 +1,119 @@
+#!/bin/bash
+# Publish VPN health for the kiosk page and self-heal a dead tunnel.
+# Runs every 15s from kiosk-vpn-status.timer. Output lives in /run (RAM)
+# so it never wears the SD card.
+set -u
+
+STATE_DIR="/run/kiosk-status"
+OUTPUT="$STATE_DIR/vpn_status.json"
+FAILS_FILE="$STATE_DIR/probe_fails"
+SINCE_FILE="$STATE_DIR/connected_since"
+LAST_HEAL_FILE="$STATE_DIR/last_heal"
+SWITCH_MARKER="$STATE_DIR/switching"
+
+HEAL_AFTER_FAILS=4     # consecutive failed checks (~60s) before switching servers
+HEAL_COOLDOWN=180      # seconds between automatic server switches
+
+mkdir -p "$STATE_DIR"
+chmod 755 "$STATE_DIR"
+
+exec 9>"$STATE_DIR/.status.lock"
+flock -w 10 9 || exit 0
+
+now="$(date +%s)"
+
+json_escape() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    printf '%s' "$s"
+}
+
+read_file() { [ -r "$1" ] && head -c 256 "$1" | tr -d '\n' || true; }
+
+profile="$(read_file /run/proton-selected)"
+protocol="$(read_file /run/proton-protocol)"
+
+tunnel_gateway() {
+    ip -4 route show dev tun0 2>/dev/null |
+        awk '{ for (i = 1; i < NF; i++) if ($i == "via") { print $(i + 1); exit } }'
+}
+
+# Echo round-trip ms on success.
+probe() {
+    local out
+    out="$(ping -n -q -c 2 -i 0.5 -W 2 -I "$1" "$2" 2>/dev/null)" || return 1
+    awk -F'/' '/^rtt|^round-trip/ { printf "%d", $5 + 0.5 }' <<<"$out"
+}
+
+switching=false
+if [ -e "$SWITCH_MARKER" ]; then
+    marker_age=$(( now - $(stat -c %Y "$SWITCH_MARKER") ))
+    if [ "$marker_age" -lt 120 ]; then
+        switching=true
+    else
+        rm -f "$SWITCH_MARKER"
+    fi
+fi
+
+healthy=false
+latency="null"
+state="disconnected"
+
+if systemctl is-active --quiet openvpn-client@proton.service &&
+   [ -d /sys/class/net/tun0 ]; then
+    gw="$(tunnel_gateway)"
+    if [ -n "$gw" ] && ms="$(probe tun0 "$gw")"; then
+        healthy=true
+        latency="${ms:-null}"
+        state="connected"
+    else
+        state="reconnecting"
+    fi
+fi
+
+if [ "$healthy" = false ]; then
+    lan_gw="$(ip -4 route show default 2>/dev/null | awk '/via/ { print $3; exit }')"
+    lan_dev="$(ip -4 route show default 2>/dev/null | awk '/dev/ { for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')"
+    if [ -z "$lan_gw" ] || ! probe "$lan_dev" "$lan_gw" >/dev/null; then
+        state="offline"
+    fi
+fi
+
+[ "$switching" = true ] && state="switching"
+
+if [ "$healthy" = true ]; then
+    echo 0 > "$FAILS_FILE"
+    [ -s "$SINCE_FILE" ] || echo "$now" > "$SINCE_FILE"
+elif [ "$switching" = true ]; then
+    # A switch is in progress; don't count its downtime as failures.
+    rm -f "$SINCE_FILE"
+    echo 0 > "$FAILS_FILE"
+else
+    rm -f "$SINCE_FILE"
+    fails="$(read_file "$FAILS_FILE")"
+    fails=$(( ${fails:-0} + 1 ))
+    echo "$fails" > "$FAILS_FILE"
+
+    last_heal="$(read_file "$LAST_HEAL_FILE")"
+    last_heal="${last_heal:-0}"
+
+    if [ "$state" != "offline" ] &&
+       [ "$fails" -ge "$HEAL_AFTER_FAILS" ] &&
+       [ $(( now - last_heal )) -ge "$HEAL_COOLDOWN" ]; then
+        logger -t kiosk-vpn "VPN unhealthy for $fails checks; switching to a new server."
+        echo "$now" > "$LAST_HEAL_FILE"
+        echo 0 > "$FAILS_FILE"
+        systemctl start --no-block kiosk-vpn-heal.service
+    fi
+fi
+
+since="$(read_file "$SINCE_FILE")"
+since="${since:-null}"
+
+tmp="$OUTPUT.tmp"
+printf '{\n  "connected": %s,\n  "state": "%s",\n  "profile": "%s",\n  "protocol": "%s",\n  "latency_ms": %s,\n  "since": %s,\n  "updated": %s\n}\n' \
+    "$healthy" "$state" "$(json_escape "$profile")" "$(json_escape "$protocol")" \
+    "$latency" "$since" "$now" > "$tmp"
+chmod 644 "$tmp"
+mv "$tmp" "$OUTPUT"

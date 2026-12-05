@@ -1,0 +1,48 @@
+{
+  "policies": {
+    "WebsiteFilter": {
+      "Block": [
+        "<all_urls>"
+      ],
+      "Exceptions": [
+        "http://127.0.0.1/*",
+        "*://*.youtube.com/*",
+        "*://*.youtu.be/*",
+        "*://*.googlevideo.com/*",
+        "*://*.ytimg.com/*",
+        "*://*.ggpht.com/*",
+        "*://*.youtube-nocookie.com/*",
+        "*://accounts.google.com/*",
+        "*://accounts.youtube.com/*",
+        "*://*.google.com/*",
+        "*://*.googleusercontent.com/*",
+        "*://*.gstatic.com/*",
+        "*://*.lookmovie2.to/*",
+        "*://*.animepahe.pw/*",
+        "*://*.animepahe.com/*",
+        "*://*.animepahe.org/*",
+        "*://challenges.cloudflare.com/*"
+      ]
+    },
+    "Homepage": {
+      "URL": "http://127.0.0.1:8765/kiosk_portal.html",
+      "Locked": true,
+      "StartPage": "homepage-locked"
+    },
+    "BlockAboutConfig": true,
+    "BlockAboutAddons": true,
+    "BlockAboutProfiles": true,
+    "BlockAboutSupport": true,
+    "DisableDeveloperTools": true,
+    "DisableProfileImport": true,
+    "Cookies": {
+      "AllowSession": [
+        "https://www.lookmovie2.to",
+        "https://lookmovie2.to"
+      ]
+    },
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "DisablePocket": true
+  }
+}

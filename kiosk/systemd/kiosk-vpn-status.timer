@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh kiosk VPN status
+
+[Timer]
+OnBootSec=5
+OnUnitActiveSec=15
+AccuracySec=1
+Unit=kiosk-vpn-status.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,1312 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kiosk</title>
+
+  <!--
+    Performance notes (Raspberry Pi): no web fonts, no backdrop-filter blur,
+    no CSS animations, static gradients only (the animated galaxy.gif backdrop
+    is the one exception). VPN polling pauses when the page is hidden and the
+    clock only repaints once a minute.
+  -->
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #05070f;
+      --surface: #0e1424;
+      --surface-2: #151d33;
+      --line: rgba(160, 170, 255, .13);
+      --line-strong: rgba(160, 170, 255, .30);
+      --text: #eef1ff;
+      --muted: #9aa3c3;
+      --dim: #646e8e;
+      --ok: #2ef2a3;
+      --warn: #ffc857;
+      --bad: #ff5d73;
+      --info: #7aa7ff;
+      --accent: #8b7bff;
+      --radius: 22px;
+      --state: var(--dim);
+    }
+
+    * { box-sizing: border-box; }
+
+    html { background: var(--bg) url(galaxy.gif) center/cover fixed no-repeat; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--text);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system,
+                   "Segoe UI", Roboto, "DejaVu Sans", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      background:
+        radial-gradient(1100px 560px at 8% -12%, rgba(139, 123, 255, .30), transparent 62%),
+        radial-gradient(900px 520px at 102% -4%, rgba(46, 242, 163, .13), transparent 60%),
+        radial-gradient(1100px 700px at 50% 125%, rgba(122, 167, 255, .16), transparent 60%);
+    }
+
+    /* Subtle grid, painted once on its own fixed layer. */
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background-image:
+        linear-gradient(rgba(255, 255, 255, .04) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, .04) 1px, transparent 1px);
+      background-size: 56px 56px;
+      mask-image: radial-gradient(ellipse 70% 60% at 50% 25%, #000 10%, transparent 75%);
+    }
+
+    .app {
+      position: relative;
+      width: min(1200px, calc(100% - 40px));
+      margin: 0 auto;
+      padding: 22px 0 40px;
+    }
+
+    /* ---------- top bar ---------- */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 800;
+      letter-spacing: .02em;
+    }
+
+    .logo {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, #8b7bff, #2ef2a3);
+      color: #06101a;
+      box-shadow: 0 8px 24px -10px rgba(139, 123, 255, .8);
+    }
+
+    .brand small {
+      display: block;
+      font-weight: 500;
+      font-size: 12px;
+      color: var(--muted);
+      letter-spacing: 0;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      font-size: 13px;
+      font-weight: 650;
+      color: var(--text);
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      flex: 0 0 auto;
+      background: var(--state);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--state) 22%, transparent),
+                  0 0 12px color-mix(in srgb, var(--state) 70%, transparent);
+    }
+
+    [data-state="connected"]    { --state: var(--ok); }
+    [data-state="switching"],
+    [data-state="reconnecting"] { --state: var(--warn); }
+    [data-state="disconnected"],
+    [data-state="offline"]      { --state: var(--bad); }
+    [data-state="checking"],
+    [data-state="unknown"]      { --state: var(--dim); }
+
+    /* ---------- hero ---------- */
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(320px, .9fr);
+      gap: 28px;
+      align-items: stretch;
+      margin: 44px 0 34px;
+    }
+
+    .greeting {
+      margin: 0 0 6px;
+      color: var(--muted);
+      font-size: 18px;
+      font-weight: 600;
+    }
+
+    .clock {
+      margin: 0;
+      font-size: clamp(72px, 11vw, 136px);
+      line-height: .92;
+      font-weight: 800;
+      letter-spacing: -.055em;
+      font-variant-numeric: tabular-nums;
+      background: linear-gradient(180deg, #ffffff 30%, #b9b2ff 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .clock .ampm {
+      font-size: .28em;
+      letter-spacing: 0;
+      margin-left: .25em;
+      color: var(--muted);
+      -webkit-text-fill-color: var(--muted);
+    }
+
+    .date {
+      margin: 12px 0 28px;
+      color: var(--muted);
+      font-size: 19px;
+    }
+
+    .search {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      max-width: 620px;
+      padding: 15px 18px;
+      border-radius: 16px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      transition: border-color .15s ease, box-shadow .15s ease;
+    }
+
+    .search:focus-within {
+      border-color: rgba(139, 123, 255, .6);
+      box-shadow: 0 0 0 4px rgba(139, 123, 255, .16);
+    }
+
+    .search svg { color: var(--muted); flex: 0 0 auto; }
+
+    .search input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--text);
+      font: inherit;
+      font-size: 16px;
+    }
+
+    .search input::placeholder { color: var(--dim); }
+
+    kbd {
+      font: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      min-width: 24px;
+      padding: 3px 7px;
+      border-radius: 7px;
+      text-align: center;
+      color: var(--muted);
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+    }
+
+    /* ---------- VPN card ---------- */
+    .vpn {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      padding: 22px;
+      border-radius: var(--radius);
+      background:
+        radial-gradient(420px 220px at 100% 0%, color-mix(in srgb, var(--state) 16%, transparent), transparent 70%),
+        var(--surface);
+      border: 1px solid color-mix(in srgb, var(--state) 30%, var(--line));
+      overflow: hidden;
+    }
+
+    .vpn-head {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .shield {
+      width: 48px;
+      height: 48px;
+      border-radius: 15px;
+      display: grid;
+      place-items: center;
+      color: var(--state);
+      background: color-mix(in srgb, var(--state) 13%, var(--surface-2));
+      border: 1px solid color-mix(in srgb, var(--state) 30%, transparent);
+    }
+
+    .vpn-title {
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: -.02em;
+    }
+
+    .vpn-sub {
+      margin-top: 3px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin: 20px 0;
+    }
+
+    .stat {
+      padding: 11px 13px;
+      border-radius: 14px;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      min-width: 0;
+    }
+
+    .stat span {
+      display: block;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+      color: var(--dim);
+    }
+
+    .stat b {
+      display: block;
+      margin-top: 4px;
+      font-size: 15px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .controls {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 10px;
+      margin-top: auto;
+    }
+
+    .seg {
+      display: inline-flex;
+      padding: 4px;
+      border-radius: 13px;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+    }
+
+    .seg button {
+      border: 0;
+      padding: 8px 14px;
+      border-radius: 9px;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .seg button[aria-pressed="true"] {
+      background: #262f4a;
+      color: var(--text);
+      box-shadow: inset 0 0 0 1px var(--line-strong);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      border: 0;
+      border-radius: 13px;
+      padding: 0 16px;
+      min-height: 44px;
+      font: inherit;
+      font-size: 14px;
+      font-weight: 750;
+      color: #0a0f1e;
+      background: linear-gradient(135deg, #a99dff, #7ee8c7);
+      cursor: pointer;
+      transition: transform .12s ease, filter .12s ease;
+    }
+
+    .btn:hover { filter: brightness(1.08); }
+    .btn:active { transform: translateY(1px); }
+    .btn:disabled { cursor: wait; filter: grayscale(.5) brightness(.8); }
+
+    .seg button:focus-visible,
+    .btn:focus-visible {
+      outline: 2px solid #b9b2ff;
+      outline-offset: 2px;
+    }
+
+    .spinner {
+      display: none;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      border: 2px solid rgba(10, 15, 30, .25);
+      border-top-color: #0a0f1e;
+    }
+
+    /* Only animates while a switch is in progress. */
+    .btn.busy .spinner {
+      display: inline-block;
+      animation: spin .8s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .vpn-msg {
+      min-height: 18px;
+      margin-top: 10px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    /* ---------- sites ---------- */
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .section-head h2 {
+      margin: 0;
+      font-size: 14px;
+      letter-spacing: .14em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .hint { color: var(--dim); font-size: 13px; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 18px;
+    }
+
+    .card {
+      --c: #8b7bff;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      min-height: 196px;
+      padding: 22px;
+      border-radius: var(--radius);
+      color: inherit;
+      text-decoration: none;
+      overflow: hidden;
+      background:
+        radial-gradient(260px 200px at 100% 100%, color-mix(in srgb, var(--c) 26%, transparent), transparent 70%),
+        linear-gradient(160deg, color-mix(in srgb, var(--c) 12%, var(--surface)) 0%, var(--surface) 65%);
+      border: 1px solid var(--line);
+      transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
+    }
+
+    .card:hover,
+    .card:focus-visible {
+      transform: translateY(-4px);
+      border-color: color-mix(in srgb, var(--c) 60%, transparent);
+      box-shadow: 0 18px 40px -18px color-mix(in srgb, var(--c) 70%, transparent);
+      outline: none;
+    }
+
+    .card .icon {
+      width: 58px;
+      height: 58px;
+      border-radius: 17px;
+      display: grid;
+      place-items: center;
+      font-size: 26px;
+      font-weight: 800;
+      color: var(--on, #fff);
+      background: linear-gradient(135deg, var(--c), color-mix(in srgb, var(--c) 50%, #000));
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28),
+                  0 10px 22px -12px var(--c);
+    }
+
+    .card .key {
+      position: absolute;
+      top: 18px;
+      right: 18px;
+    }
+
+    .card .name {
+      margin-top: auto;
+      padding-top: 22px;
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: -.02em;
+    }
+
+    .card .desc {
+      margin-top: 5px;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.45;
+      padding-right: 44px;
+    }
+
+    .card .go {
+      position: absolute;
+      right: 18px;
+      bottom: 18px;
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      transition: background .16s ease, color .16s ease;
+    }
+
+    .card:hover .go,
+    .card:focus-visible .go {
+      background: var(--c);
+      color: var(--on, #fff);
+      border-color: transparent;
+    }
+
+    .notice {
+      display: none;
+      padding: 40px 12px;
+      text-align: center;
+      color: var(--muted);
+    }
+
+    .notice.error { color: #ff9aa8; }
+
+    footer {
+      margin-top: 36px;
+      text-align: center;
+      color: var(--dim);
+      font-size: 13px;
+    }
+
+    @media (max-width: 900px) {
+      .hero { grid-template-columns: 1fr; margin-top: 28px; }
+    }
+
+    @media (max-width: 520px) {
+      .app { width: calc(100% - 24px); }
+      .controls { grid-template-columns: 1fr; }
+      .hint { display: none; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+
+    [hidden] { display: none !important; }
+
+    /* ---------- session: idle timer + logout ---------- */
+    .top-right {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .pill.timer {
+      color: var(--muted);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pill.timer.warn {
+      color: var(--warn);
+      border-color: rgba(255, 200, 87, .45);
+    }
+
+    .logout {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 15px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 93, 115, .35);
+      background: rgba(255, 93, 115, .10);
+      color: #ffb3be;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background .15s ease, border-color .15s ease, color .15s ease;
+    }
+
+    .logout:hover,
+    .logout:focus-visible {
+      background: rgba(255, 93, 115, .22);
+      border-color: rgba(255, 93, 115, .65);
+      color: #fff;
+      outline: none;
+    }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      z-index: 20;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      width: max-content;
+      max-width: calc(100% - 32px);
+      padding: 14px 20px;
+      border-radius: 16px;
+      background: #1b1726;
+      border: 1px solid rgba(255, 200, 87, .45);
+      box-shadow: 0 24px 60px -20px rgba(0, 0, 0, .9);
+      font-size: 14px;
+    }
+
+    .toast b {
+      color: var(--warn);
+      font-size: 18px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .toast span { color: var(--muted); }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      display: grid;
+      place-items: center;
+      background: rgba(3, 5, 12, .78);
+    }
+
+    .modal {
+      width: min(420px, calc(100% - 32px));
+      padding: 28px;
+      border-radius: 24px;
+      text-align: center;
+      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      box-shadow: 0 30px 80px -30px rgba(0, 0, 0, .95);
+    }
+
+    .modal-icon {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto;
+      border-radius: 18px;
+      display: grid;
+      place-items: center;
+      color: var(--bad);
+      background: rgba(255, 93, 115, .12);
+      border: 1px solid rgba(255, 93, 115, .3);
+    }
+
+    .modal h3 {
+      margin: 16px 0 8px;
+      font-size: 22px;
+      letter-spacing: -.01em;
+    }
+
+    .modal p {
+      margin: 0 0 24px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    .modal .actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .btn.ghost {
+      color: var(--text);
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+    }
+
+    .btn.danger {
+      color: #1a0710;
+      background: linear-gradient(135deg, #ff8a9a, #ff4d6d);
+    }
+  </style>
+</head>
+
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <path d="M4 12l8-8 8 8-8 8z" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div>
+          Kiosk
+          <small>Approved browsing portal</small>
+        </div>
+      </div>
+
+      <div class="top-right">
+        <div id="idlePill" class="pill timer" title="Logs out after 2 hours without activity" hidden>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/>
+            <path d="M12 7v5l3 2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span id="idleText">Auto-logout in 2h</span>
+        </div>
+
+        <div id="vpnPill" class="pill" data-state="checking" aria-live="polite">
+          <span class="dot"></span>
+          <span id="vpnPillText">Checking VPN…</span>
+        </div>
+
+        <button id="logoutBtn" class="logout" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          Log out
+        </button>
+      </div>
+    </header>
+
+    <section class="hero">
+      <div>
+        <p id="greeting" class="greeting">Welcome</p>
+        <h1 id="clock" class="clock">--:--</h1>
+        <p id="date" class="date">&nbsp;</p>
+
+        <label class="search">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/>
+            <path d="M20 20l-3.35-3.35" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <input id="search" type="text" placeholder="Search sites…" autocomplete="off"
+                 aria-label="Search approved sites" />
+          <kbd>/</kbd>
+        </label>
+      </div>
+
+      <aside id="vpnCard" class="vpn" data-state="checking" aria-label="VPN status">
+        <div class="vpn-head">
+          <div class="shield" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M12 3l7 3v5.5c0 4.4-3 8.3-7 9.5-4-1.2-7-5.1-7-9.5V6l7-3z"
+                    stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+              <path d="M8.8 12.2l2.2 2.2 4.4-4.6" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div>
+            <div id="vpnTitle" class="vpn-title">Checking VPN…</div>
+            <div id="vpnSub" class="vpn-sub">Reading status</div>
+          </div>
+        </div>
+
+        <div class="stats">
+          <div class="stat"><span>Server</span><b id="statServer">—</b></div>
+          <div class="stat"><span>Protocol</span><b id="statProto">—</b></div>
+          <div class="stat"><span>Latency</span><b id="statLatency">—</b></div>
+          <div class="stat"><span>Uptime</span><b id="statUptime">—</b></div>
+        </div>
+
+        <div class="controls">
+          <div class="seg" role="group" aria-label="VPN protocol">
+            <button type="button" data-proto="udp" aria-pressed="false">UDP</button>
+            <button type="button" data-proto="tcp" aria-pressed="false">TCP</button>
+          </div>
+          <button id="switchBtn" class="btn" type="button">
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="switchLabel">New server</span>
+          </button>
+        </div>
+
+        <div id="vpnMsg" class="vpn-msg" aria-live="polite"></div>
+      </aside>
+    </section>
+
+    <section aria-label="Approved websites">
+      <div class="section-head">
+        <h2>Destinations</h2>
+        <span class="hint">Press <kbd>1</kbd>–<kbd>9</kbd> to open · <kbd>/</kbd> to search</span>
+      </div>
+
+      <div id="grid" class="grid"></div>
+      <div id="emptyState" class="notice">No sites match your search.</div>
+      <div id="errorState" class="notice error">Unable to load approved websites.</div>
+    </section>
+
+    <footer>Restricted kiosk · Sites not permitted by policy stay blocked</footer>
+  </div>
+
+  <div id="idleToast" class="toast" role="alert" hidden>
+    <b id="idleCount">5:00</b>
+    <div>
+      Logging out for inactivity
+      <span>· move the mouse or press any key to stay</span>
+    </div>
+  </div>
+
+  <div id="logoutModal" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="logoutTitle">
+      <div class="modal-icon" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+          <path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"
+                stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <h3 id="logoutTitle">Log out of the kiosk?</h3>
+      <p id="logoutText">This closes all open sites and returns to the login screen.</p>
+      <div class="actions">
+        <button id="logoutCancel" class="btn ghost" type="button">Cancel</button>
+        <button id="logoutConfirm" class="btn danger" type="button">Log out</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    "use strict";
+
+    const $ = id => document.getElementById(id);
+
+    const ui = {
+      grid: $("grid"),
+      search: $("search"),
+      empty: $("emptyState"),
+      error: $("errorState"),
+      greeting: $("greeting"),
+      clock: $("clock"),
+      date: $("date"),
+      pill: $("vpnPill"),
+      pillText: $("vpnPillText"),
+      card: $("vpnCard"),
+      title: $("vpnTitle"),
+      sub: $("vpnSub"),
+      server: $("statServer"),
+      proto: $("statProto"),
+      latency: $("statLatency"),
+      uptime: $("statUptime"),
+      switchBtn: $("switchBtn"),
+      switchLabel: $("switchLabel"),
+      msg: $("vpnMsg"),
+      segButtons: document.querySelectorAll(".seg button"),
+      idlePill: $("idlePill"),
+      idleText: $("idleText"),
+      idleToast: $("idleToast"),
+      idleCount: $("idleCount"),
+      logoutBtn: $("logoutBtn"),
+      modal: $("logoutModal"),
+      logoutText: $("logoutText"),
+      logoutCancel: $("logoutCancel"),
+      logoutConfirm: $("logoutConfirm")
+    };
+
+    const POLL_MS = 5000;
+    const POLL_SWITCHING_MS = 1500;
+    const SWITCH_TIMEOUT_MS = 75000;
+
+    const STATES = {
+      connected:    { pill: "Protected",    title: "Protected",         sub: "Traffic is routed through the VPN" },
+      switching:    { pill: "Switching…",   title: "Switching server",  sub: "Connecting to a new server…" },
+      reconnecting: { pill: "Reconnecting", title: "Reconnecting",      sub: "Tunnel stalled; recovering automatically" },
+      disconnected: { pill: "Unprotected",  title: "VPN down",          sub: "Kill switch is blocking internet traffic" },
+      offline:      { pill: "Offline",      title: "No network",        sub: "Wi-Fi or router is unreachable" },
+      unknown:      { pill: "VPN unknown",  title: "Status unavailable", sub: "Can't read VPN status" },
+      checking:     { pill: "Checking VPN…", title: "Checking VPN…",    sub: "Reading status" }
+    };
+
+    let sites = [];
+    let visibleSites = [];
+    let lastStatus = null;
+    let chosenProtocol = null;   // null = follow the active tunnel
+    let switching = null;        // { protocol, startedAt, fromProfile, sawSwitching }
+    let pollTimer = 0;
+
+    /* ---------- helpers ---------- */
+
+    function safeUrl(value) {
+      try {
+        const url = new URL(value, location.href);
+        return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function safeColor(value) {
+      return /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(value || "") ? value : "#8b7bff";
+    }
+
+    // Dark text on light accent colors, white otherwise.
+    function textOn(hex) {
+      let h = hex.slice(1);
+      if (h.length === 3) h = h.replace(/./g, c => c + c);
+      const [r, g, b] = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6 ? "#0b1020" : "#ffffff";
+    }
+
+    function formatServer(profile) {
+      if (!profile) return "—";
+      const m = /^([a-z]{2})-free-(\d+)/i.exec(profile);
+      if (m) return `${m[1].toUpperCase()} Free #${m[2]}`;
+      return profile.replace(/\.(tcp|udp)?\.?ovpn$/i, "").replace(/\.protonvpn$/i, "");
+    }
+
+    function formatDuration(seconds) {
+      if (!(seconds >= 0)) return "—";
+      const d = Math.floor(seconds / 86400);
+      const h = Math.floor(seconds % 86400 / 3600);
+      const m = Math.floor(seconds % 3600 / 60);
+      if (d) return `${d}d ${h}h`;
+      if (h) return `${h}h ${m}m`;
+      if (m) return `${m}m`;
+      return "just now";
+    }
+
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+
+    /* ---------- clock (repaints once a minute) ---------- */
+
+    function tickClock() {
+      const now = new Date();
+      const parts = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" })
+        .formatToParts(now);
+      const time = parts.filter(p => p.type !== "dayPeriod").map(p => p.value).join("").trim();
+      const period = parts.find(p => p.type === "dayPeriod");
+
+      ui.clock.textContent = time;
+      if (period) ui.clock.append(el("span", "ampm", period.value));
+
+      ui.date.textContent = now.toLocaleDateString(undefined, {
+        weekday: "long", month: "long", day: "numeric"
+      });
+
+      const hour = now.getHours();
+      ui.greeting.textContent =
+        hour < 5 ? "Up late?" :
+        hour < 12 ? "Good morning" :
+        hour < 18 ? "Good afternoon" : "Good evening";
+
+      setTimeout(tickClock, 60000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 50);
+    }
+
+    /* ---------- sites ---------- */
+
+    function renderSites(filter = "") {
+      const query = filter.trim().toLowerCase();
+
+      visibleSites = sites.filter(site =>
+        `${site.name} ${site.description}`.toLowerCase().includes(query));
+
+      const fragment = document.createDocumentFragment();
+
+      visibleSites.forEach((site, index) => {
+        const card = el("a", "card");
+        card.href = site.url;
+        card.style.setProperty("--c", site.color);
+        card.style.setProperty("--on", textOn(site.color));
+
+        card.append(el("div", "icon", site.icon));
+        if (index < 9) card.append(el("kbd", "key", String(index + 1)));
+        card.append(el("div", "name", site.name));
+        card.append(el("div", "desc", site.description));
+
+        const go = el("div", "go");
+        go.setAttribute("aria-hidden", "true");
+        go.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none">' +
+          '<path d="M8 16L16 8M10 8h6v6" stroke="currentColor" stroke-width="2.2" ' +
+          'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+        card.append(go);
+
+        fragment.append(card);
+      });
+
+      ui.grid.replaceChildren(fragment);
+      ui.empty.style.display = visibleSites.length || !sites.length ? "none" : "block";
+    }
+
+    async function loadSites() {
+      try {
+        const response = await fetch("sites.json", { cache: "no-store" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+        const data = await response.json();
+        if (!Array.isArray(data)) throw new Error("sites.json must contain a JSON array");
+
+        sites = data
+          .map(site => ({
+            name: String(site.name || "Website"),
+            description: String(site.description || ""),
+            icon: String(site.icon || "↗"),
+            color: safeColor(site.color),
+            url: safeUrl(site.url)
+          }))
+          .filter(site => site.url);
+
+        ui.error.style.display = "none";
+        renderSites(ui.search.value);
+      } catch (error) {
+        console.error("Failed to load sites.json:", error);
+        ui.grid.replaceChildren();
+        ui.empty.style.display = "none";
+        ui.error.style.display = "block";
+      }
+    }
+
+    /* ---------- VPN ---------- */
+
+    function selectedProtocol() {
+      if (chosenProtocol) return chosenProtocol;
+      const active = lastStatus && String(lastStatus.protocol || "").toLowerCase();
+      return active === "tcp" || active === "udp" ? active : "udp";
+    }
+
+    function renderProtocolButtons() {
+      const proto = selectedProtocol();
+      ui.segButtons.forEach(button => {
+        button.setAttribute("aria-pressed", String(button.dataset.proto === proto));
+        button.disabled = Boolean(switching);
+      });
+      if (!switching) ui.switchLabel.textContent = `New ${proto.toUpperCase()} server`;
+    }
+
+    function renderVpn() {
+      const s = lastStatus;
+      let state = "checking";
+
+      if (s === false) {
+        state = "unknown";
+      } else if (s) {
+        state = s.state || (s.connected ? "connected" : "disconnected");
+        if (s.updated && Date.now() / 1000 - s.updated > 90) state = "unknown";
+      }
+
+      if (switching && state !== "offline") state = "switching";
+
+      const text = STATES[state] || STATES.unknown;
+      ui.card.dataset.state = state;
+      ui.pill.dataset.state = state;
+      ui.pillText.textContent = text.pill;
+      ui.title.textContent = text.title;
+      ui.sub.textContent = text.sub;
+
+      if (s) {
+        ui.server.textContent = formatServer(String(s.profile || ""));
+        ui.server.title = String(s.profile || "");
+        ui.proto.textContent = String(s.protocol || "—").toUpperCase();
+        ui.latency.textContent = s.connected && s.latency_ms != null ? `${s.latency_ms} ms` : "—";
+        ui.uptime.textContent = s.connected && s.since
+          ? formatDuration(Date.now() / 1000 - s.since) : "—";
+      }
+
+      renderProtocolButtons();
+    }
+
+    function finishSwitch(message) {
+      switching = null;
+      ui.switchBtn.disabled = false;
+      ui.switchBtn.classList.remove("busy");
+      ui.msg.textContent = message;
+    }
+
+    function trackSwitch(s) {
+      if (!switching) return;
+      const elapsed = Date.now() - switching.startedAt;
+
+      if (s.state === "switching") switching.sawSwitching = true;
+
+      const done = s.state === "connected" &&
+        s.protocol === switching.protocol &&
+        (switching.sawSwitching || s.profile !== switching.fromProfile) &&
+        elapsed > 2000;
+
+      if (done) {
+        finishSwitch(`Now connected to ${formatServer(s.profile)}.`);
+      } else if (elapsed > SWITCH_TIMEOUT_MS) {
+        finishSwitch("This is taking a while. The VPN keeps retrying in the background.");
+      }
+    }
+
+    function schedulePoll() {
+      clearTimeout(pollTimer);
+      if (document.hidden) return;
+      pollTimer = setTimeout(pollVpn, switching ? POLL_SWITCHING_MS : POLL_MS);
+    }
+
+    async function pollVpn() {
+      try {
+        const response = await fetch("vpn_status.json", { cache: "no-store" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        lastStatus = await response.json();
+        trackSwitch(lastStatus);
+      } catch (error) {
+        lastStatus = false;
+      }
+      renderVpn();
+      schedulePoll();
+    }
+
+    async function switchVpn() {
+      if (switching) return;
+
+      const protocol = selectedProtocol();
+      switching = {
+        protocol,
+        startedAt: Date.now(),
+        fromProfile: lastStatus ? lastStatus.profile : "",
+        sawSwitching: false
+      };
+
+      ui.switchBtn.disabled = true;
+      ui.switchBtn.classList.add("busy");
+      ui.switchLabel.textContent = "Switching…";
+      ui.msg.textContent = `Finding a new ${protocol.toUpperCase()} server…`;
+      renderVpn();
+
+      try {
+        const response = await fetch("/api/vpn/switch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Kiosk-Request": "1" },
+          body: JSON.stringify({ protocol })
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data.ok !== true) throw new Error(data.error || `HTTP ${response.status}`);
+        ui.msg.textContent = "Switch requested. Waiting for the new tunnel…";
+      } catch (error) {
+        console.error(error);
+        finishSwitch("Couldn't request a switch. Try again in a moment.");
+        renderVpn();
+      }
+
+      schedulePoll();
+    }
+
+    /* ---------- session: idle auto-logout + logout button ---------- */
+
+    // The countdown mirrors kiosk-session-watch, which tracks real X input
+    // idle time system-wide and performs the logout.
+    const SESSION_POLL_MS = 30000;
+    const WARN_AT_S = 300;
+
+    let session = null;          // { active, timeoutS, deadline, media }
+    let sessionPollTimer = 0;
+    let idleRenderTimer = 0;
+    let lastActivity = 0;
+    let loggingOut = false;
+
+    function minutesSeconds(total) {
+      return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+    }
+
+    function hoursMinutes(total) {
+      const h = Math.floor(total / 3600);
+      const m = Math.ceil(total % 3600 / 60);
+      if (h && m === 60) return `${h + 1}h`;
+      if (h) return m ? `${h}h ${m}m` : `${h}h`;
+      return `${m}m`;
+    }
+
+    function renderIdle() {
+      clearTimeout(idleRenderTimer);
+
+      if (!session || !session.active || loggingOut) {
+        ui.idlePill.hidden = true;
+        ui.idleToast.hidden = true;
+        return;
+      }
+
+      ui.idlePill.hidden = false;
+
+      if (session.media) {
+        ui.idlePill.classList.remove("warn");
+        ui.idleText.textContent = "Auto-logout paused · media playing";
+        ui.idleToast.hidden = true;
+        return;
+      }
+
+      const left = Math.max(0, Math.round((session.deadline - Date.now()) / 1000));
+      const warn = left <= WARN_AT_S;
+
+      ui.idlePill.classList.toggle("warn", warn);
+      ui.idleText.textContent = warn
+        ? `Logging out in ${minutesSeconds(left)}`
+        : `Auto-logout in ${hoursMinutes(left)}`;
+      ui.idleToast.hidden = !warn;
+      if (warn) ui.idleCount.textContent = minutesSeconds(left);
+
+      // Repaint every second only during the final warning.
+      if (!document.hidden) idleRenderTimer = setTimeout(renderIdle, warn ? 1000 : 15000);
+    }
+
+    async function pollSession() {
+      clearTimeout(sessionPollTimer);
+      try {
+        const response = await fetch("session_status.json", { cache: "no-store" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const s = await response.json();
+
+        if (s.active === true && Number.isFinite(s.remaining_s)) {
+          const timeoutS = Number(s.timeout_s) || 7200;
+          const serverDeadline = ((Number(s.updated) || Date.now() / 1000) + s.remaining_s) * 1000;
+          session = {
+            active: true,
+            timeoutS,
+            media: s.media_playing === true,
+            deadline: Math.max(serverDeadline, lastActivity + timeoutS * 1000)
+          };
+        } else {
+          session = { active: false };
+        }
+      } catch (error) {
+        // Keep the last known countdown.
+      }
+      renderIdle();
+      if (!document.hidden) sessionPollTimer = setTimeout(pollSession, SESSION_POLL_MS);
+    }
+
+    function noteActivity() {
+      const now = Date.now();
+      if (now - lastActivity < 1000) return;
+      lastActivity = now;
+      if (session && session.active) {
+        session.deadline = now + session.timeoutS * 1000;
+        renderIdle();
+      }
+    }
+
+    function openLogout() {
+      ui.modal.hidden = false;
+      ui.logoutCancel.focus();
+    }
+
+    function closeLogout() {
+      if (loggingOut) return;
+      ui.modal.hidden = true;
+      ui.logoutBtn.focus();
+    }
+
+    async function confirmLogout() {
+      if (loggingOut) return;
+      loggingOut = true;
+      ui.logoutConfirm.disabled = true;
+      ui.logoutCancel.disabled = true;
+      ui.logoutConfirm.textContent = "Logging out…";
+      renderIdle();
+
+      try {
+        const response = await fetch("/api/session/logout", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Kiosk-Request": "1" },
+          body: JSON.stringify({ confirm: true })
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data.ok !== true) throw new Error(data.error || `HTTP ${response.status}`);
+        ui.logoutText.textContent = "Closing your session…";
+      } catch (error) {
+        console.error(error);
+        loggingOut = false;
+        ui.logoutConfirm.disabled = false;
+        ui.logoutCancel.disabled = false;
+        ui.logoutConfirm.textContent = "Log out";
+        ui.logoutText.textContent = "Couldn't log out. Please try again.";
+        renderIdle();
+      }
+    }
+
+    /* ---------- events ---------- */
+
+    ["pointermove", "pointerdown", "keydown", "wheel", "touchstart"].forEach(type =>
+      document.addEventListener(type, noteActivity, { passive: true }));
+
+    ui.logoutBtn.addEventListener("click", openLogout);
+    ui.logoutCancel.addEventListener("click", closeLogout);
+    ui.logoutConfirm.addEventListener("click", confirmLogout);
+    ui.modal.addEventListener("click", event => {
+      if (event.target === ui.modal) closeLogout();
+    });
+
+    ui.search.addEventListener("input", event => renderSites(event.target.value));
+
+    ui.segButtons.forEach(button => button.addEventListener("click", () => {
+      chosenProtocol = button.dataset.proto;
+      renderProtocolButtons();
+    }));
+
+    ui.switchBtn.addEventListener("click", switchVpn);
+
+    document.addEventListener("keydown", event => {
+      if (event.ctrlKey || event.altKey || event.metaKey) return;
+
+      if (!ui.modal.hidden) {
+        if (event.key === "Escape") closeLogout();
+        return;
+      }
+
+      if (event.target === ui.search) {
+        if (event.key === "Enter" && visibleSites[0]) {
+          location.href = visibleSites[0].url;
+        } else if (event.key === "Escape") {
+          ui.search.value = "";
+          renderSites("");
+          ui.search.blur();
+        }
+        return;
+      }
+
+      if (event.key === "/") {
+        event.preventDefault();
+        ui.search.focus();
+      } else if (/^[1-9]$/.test(event.key) && visibleSites[event.key - 1]) {
+        location.href = visibleSites[event.key - 1].url;
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        clearTimeout(pollTimer);
+        clearTimeout(sessionPollTimer);
+        clearTimeout(idleRenderTimer);
+      } else {
+        pollVpn();
+        pollSession();
+      }
+    });
+
+    tickClock();
+    loadSites();
+    pollVpn();
+    pollSession();
+  </script>
+</body>
+</html>

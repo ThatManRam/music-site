@@ -1,0 +1,83 @@
+#!/bin/bash
+# Watch the kiosk's X session for inactivity and log it out after
+# IDLE_TIMEOUT seconds with no keyboard/mouse input. Playing audio (a movie
+# or video) counts as activity. Publishes a countdown for the kiosk page.
+set -u
+
+IDLE_TIMEOUT="${IDLE_TIMEOUT:-7200}"
+INTERVAL="${INTERVAL:-20}"
+STATE_DIR="/run/kiosk-status"
+OUTPUT="$STATE_DIR/session.json"
+
+mkdir -p "$STATE_DIR"
+chmod 755 "$STATE_DIR"
+
+kiosk_session() {
+    local id
+    for id in $(loginctl list-sessions --no-legend 2>/dev/null | awk '$3 == "kiosk" { print $1 }'); do
+        if [ "$(loginctl show-session "$id" -p Type --value 2>/dev/null)" = "x11" ] &&
+           [ "$(loginctl show-session "$id" -p State --value 2>/dev/null)" != "closing" ]; then
+            echo "$id"
+            return 0
+        fi
+    done
+    return 1
+}
+
+audio_playing() {
+    grep -qs RUNNING /proc/asound/card*/pcm*p/sub*/status
+}
+
+write_status() {
+    local tmp="$OUTPUT.tmp"
+    printf '%s\n' "$1" > "$tmp"
+    chmod 644 "$tmp"
+    mv "$tmp" "$OUTPUT"
+}
+
+media_since=0
+
+while true; do
+    now="$(date +%s)"
+
+    if ! session="$(kiosk_session)"; then
+        write_status "{\"active\": false, \"timeout_s\": $IDLE_TIMEOUT, \"updated\": $now}"
+        sleep "$INTERVAL"
+        continue
+    fi
+
+    display="$(loginctl show-session "$session" -p Display --value 2>/dev/null)"
+    idle_ms="$(setpriv --reuid=kiosk --regid=kiosk --init-groups env DISPLAY="${display:-:0}" \
+        XAUTHORITY=/home/kiosk/.Xauthority xprintidle 2>/dev/null || echo 0)"
+    [[ "$idle_ms" =~ ^[0-9]+$ ]] || idle_ms=0
+    idle=$(( idle_ms / 1000 ))
+
+    # Treat playback as activity: idle counts from when audio last stopped.
+    media=false
+    if audio_playing; then
+        media=true
+        media_since="$now"
+    fi
+    if [ "$media_since" -gt 0 ] && [ $(( now - media_since )) -lt "$idle" ]; then
+        idle=$(( now - media_since ))
+    fi
+
+    remaining=$(( IDLE_TIMEOUT - idle ))
+    [ "$remaining" -lt 0 ] && remaining=0
+
+    write_status "{\"active\": true, \"timeout_s\": $IDLE_TIMEOUT, \"idle_s\": $idle, \"remaining_s\": $remaining, \"media_playing\": $media, \"updated\": $now}"
+
+    if [ "$remaining" -le 0 ]; then
+        /usr/local/sbin/kiosk-logout idle
+        media_since=0
+        sleep 30
+        continue
+    fi
+
+    # Wake up in time for the logout instead of overshooting by INTERVAL.
+    if [ "$remaining" -lt "$INTERVAL" ]; then
+        sleep "$remaining"
+    else
+        sleep "$INTERVAL"
+    fi
+done

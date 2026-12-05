@@ -1,0 +1,3 @@
+/* Animated galaxy backdrop shared by every page. Replace galaxy.gif to change it. */
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:#05070f url(galaxy.gif) center/cover no-repeat}
+.card{background:rgba(24,27,33,.86)}

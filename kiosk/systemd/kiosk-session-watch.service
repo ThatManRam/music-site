@@ -1,0 +1,14 @@
+[Unit]
+Description=Log out the kiosk after 2 hours of inactivity
+After=systemd-logind.service
+
+[Service]
+Type=simple
+Environment=IDLE_TIMEOUT=7200
+ExecStart=/usr/local/sbin/kiosk-session-watch
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,27 @@
+[Unit]
+Description=Local kiosk web portal
+After=network.target
+
+[Service]
+Type=simple
+User=kiosk
+Group=kiosk
+
+ExecStart=/usr/bin/python3 /usr/local/libexec/kiosk-web-server.py
+
+Restart=always
+RestartSec=2
+
+RuntimeDirectory=kiosk-vpn-request kiosk-session-request
+RuntimeDirectoryMode=0750
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=/usr/local/share/kiosk
+ReadWritePaths=/run/kiosk-vpn-request /run/kiosk-session-request
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

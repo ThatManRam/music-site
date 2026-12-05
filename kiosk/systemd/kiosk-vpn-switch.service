@@ -1,0 +1,8 @@
+[Unit]
+Description=Process kiosk VPN switch request
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/process-kiosk-vpn-switch

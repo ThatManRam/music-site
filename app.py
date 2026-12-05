@@ -105,7 +105,11 @@ if not APP_USERNAME or not APP_PASSWORD_HASH or not SECRET_KEY:
     )
 
 COOKIE_SECURE = os.environ.get("MUSIC_COOKIE_SECURE", "0") == "1"
-
+TRUSTED_PROXIES = {
+    ip.strip()
+    for ip in os.environ.get("MUSIC_TRUSTED_PROXIES", "").split(",")
+    if ip.strip()
+}
 
 def resolve_config_path(value):
     """Resolve an optional config path, including legacy $PWD values."""
@@ -442,9 +446,15 @@ def get_download_job(job_id):
 # ---------------------------------------------------------------------------
 
 def client_ip():
-    # Do NOT trust X-Forwarded-For because this server is not configured to
-    # trust a specific reverse proxy.
-    return request.remote_addr or "unknown"
+    # X-Forwarded-For is only honoured when the direct peer is a proxy listed in
+    # MUSIC_TRUSTED_PROXIES (e.g. `tailscale serve` connecting from 127.0.0.1).
+    # Only the last entry is used: that is the one our own proxy appended.
+    peer = request.remote_addr or "unknown"
+    if peer in TRUSTED_PROXIES:
+        forwarded = request.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
+        if forwarded:
+            return forwarded
+    return peer
 
 
 def rate_limit(bucket_name, maximum, window_seconds, ip_address=None):

@@ -1,0 +1,6 @@
+[Unit]
+Description=Log out the kiosk session (requested from the portal)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/kiosk-logout button

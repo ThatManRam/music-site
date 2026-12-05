@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Kiosk Greeter
+Comment=LightDM greeter with an animated background
+Exec=/usr/local/libexec/kiosk-greeter
+Type=Application

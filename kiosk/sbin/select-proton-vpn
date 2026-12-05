@@ -1,0 +1,233 @@
+#!/bin/bash
+set -euo pipefail
+
+MODE="${1:-random}"
+
+POOL="/etc/openvpn/proton-pool"
+OUTPUT="/etc/openvpn/client/proton.conf"
+AUTH="/etc/openvpn/client/proton.auth"
+
+case "$MODE" in
+    tcp|udp|random) ;;
+    *)
+        echo "Usage: $0 [tcp|udp|random]" >&2
+        exit 2
+        ;;
+esac
+
+if [ ! -d "$POOL" ]; then
+    echo "ERROR: VPN pool does not exist: $POOL" >&2
+    exit 1
+fi
+
+mapfile -t all_profiles < <(
+    find "$POOL" -maxdepth 1 -type f \
+        \( -name '*.tcp.ovpn' -o -name '*.udp.ovpn' \) \
+        | sort
+)
+
+if [ "${#all_profiles[@]}" -eq 0 ]; then
+    echo "ERROR: No *.tcp.ovpn or *.udp.ovpn profiles found in $POOL" >&2
+    exit 1
+fi
+
+candidates=()
+
+for profile in "${all_profiles[@]}"; do
+    case "$MODE" in
+        tcp)
+            [[ "$profile" == *.tcp.ovpn ]] && candidates+=("$profile")
+            ;;
+        udp)
+            [[ "$profile" == *.udp.ovpn ]] && candidates+=("$profile")
+            ;;
+        random)
+            candidates+=("$profile")
+            ;;
+    esac
+done
+
+if [ "${#candidates[@]}" -eq 0 ]; then
+    echo "ERROR: No $MODE VPN profiles are installed in $POOL" >&2
+    exit 1
+fi
+
+# Avoid choosing the exact same profile when another choice is available.
+current=""
+if [ -r /run/proton-selected ]; then
+    current="$(cat /run/proton-selected)"
+fi
+
+if [ "${#candidates[@]}" -gt 1 ] && [ -n "$current" ]; then
+    filtered=()
+    for profile in "${candidates[@]}"; do
+        if [ "$(basename "$profile")" != "$current" ]; then
+            filtered+=("$profile")
+        fi
+    done
+
+    if [ "${#filtered[@]}" -gt 0 ]; then
+        candidates=("${filtered[@]}")
+    fi
+fi
+
+selected="$(
+    printf '%s\n' "${candidates[@]}" | shuf -n 1
+)"
+
+basename_selected="$(basename "$selected")"
+
+if [[ "$selected" == *.tcp.ovpn ]]; then
+    protocol="tcp"
+elif [[ "$selected" == *.udp.ovpn ]]; then
+    protocol="udp"
+else
+    config_proto="$(
+        awk '$1 == "proto" { print tolower($2); exit }' "$selected"
+    )"
+
+    case "$config_proto" in
+        tcp*)
+            protocol="tcp"
+            ;;
+        udp*)
+            protocol="udp"
+            ;;
+        *)
+            echo "ERROR: Could not determine profile protocol." >&2
+            exit 1
+            ;;
+    esac
+fi
+
+echo "Selected ProtonVPN profile: $basename_selected"
+echo "Protocol: $protocol"
+
+# Build the active OpenVPN config in a temporary file.
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+
+if grep -qE '^[[:space:]]*auth-user-pass([[:space:]]|$)' "$selected"; then
+    sed -E \
+        "s|^[[:space:]]*auth-user-pass([[:space:]].*)?$|auth-user-pass $AUTH|" \
+        "$selected" > "$tmp"
+else
+    cat "$selected" > "$tmp"
+    printf '\nauth-user-pass %s\n' "$AUTH" >> "$tmp"
+fi
+
+# Determine a fallback port for remote entries that omit one.
+default_port="$(
+    awk '$1 == "port" { print $2; exit }' "$selected"
+)"
+default_port="${default_port:-1194}"
+
+hosts=()
+ports=()
+
+while read -r host port _rest; do
+    [ -z "${host:-}" ] && continue
+
+    hosts+=("$host")
+
+    if [[ "${port:-}" =~ ^[0-9]+$ ]]; then
+        ports+=("$port")
+    else
+        ports+=("$default_port")
+    fi
+done < <(
+    awk '$1 == "remote" { print $2, $3 }' "$selected"
+)
+
+if [ "${#hosts[@]}" -eq 0 ]; then
+    echo "ERROR: No remote entries found in $selected" >&2
+    exit 1
+fi
+
+ips=()
+
+for host in "${hosts[@]}"; do
+    if [[ "$host" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        ips+=("$host")
+        continue
+    fi
+
+    echo "Resolving VPN server: $host"
+
+    while read -r ip; do
+        [ -n "$ip" ] && ips+=("$ip")
+    done < <(
+        getent ahostsv4 "$host" |
+        awk '{ print $1 }' |
+        sort -u
+    )
+done
+
+if [ "${#ips[@]}" -eq 0 ]; then
+    echo "ERROR: Could not determine VPN server IP addresses." >&2
+    exit 1
+fi
+
+mapfile -t ips < <(
+    printf '%s\n' "${ips[@]}" | sort -u
+)
+
+mapfile -t ports < <(
+    printf '%s\n' "${ports[@]}" |
+    awk '/^[0-9]+$/' |
+    sort -nu
+)
+
+if [ "${#ports[@]}" -eq 0 ]; then
+    echo "ERROR: Could not determine VPN server ports." >&2
+    exit 1
+fi
+
+echo "Allowed Proton IP addresses:"
+printf '  %s\n' "${ips[@]}"
+
+echo "Allowed Proton ports:"
+printf '  %s\n' "${ports[@]}"
+
+ip_list="$(IFS=,; echo "${ips[*]}")"
+port_list="$(IFS=,; echo "${ports[*]}")"
+
+# Update all kill-switch sets in one nftables transaction.
+{
+    echo "flush set inet vpn_killswitch proton_servers"
+    echo "flush set inet vpn_killswitch proton_tcp_ports"
+    echo "flush set inet vpn_killswitch proton_udp_ports"
+
+    echo "add element inet vpn_killswitch proton_servers { $ip_list }"
+
+    if [ "$protocol" = "tcp" ]; then
+        echo "add element inet vpn_killswitch proton_tcp_ports { $port_list }"
+    else
+        echo "add element inet vpn_killswitch proton_udp_ports { $port_list }"
+    fi
+} | nft -f -
+
+# Proton DNS handling
+grep -qE '^script-security[[:space:]]+' "$tmp" ||
+    echo 'script-security 2' >> "$tmp"
+
+grep -qF 'up /etc/openvpn/update-resolv-conf' "$tmp" ||
+    echo 'up /etc/openvpn/update-resolv-conf' >> "$tmp"
+
+grep -qF 'down /etc/openvpn/update-resolv-conf' "$tmp" ||
+    echo 'down /etc/openvpn/update-resolv-conf' >> "$tmp"
+# Detect dead tunnels (e.g. after Wi-Fi drops) so OpenVPN reconnects itself,
+# and stop UDP reordering from flooding the journal.
+grep -qE '^[[:space:]]*(keepalive|ping-restart)[[:space:]]' "$tmp" ||
+    echo 'keepalive 10 60' >> "$tmp"
+
+grep -qE '^[[:space:]]*mute-replay-warnings' "$tmp" ||
+    echo 'mute-replay-warnings' >> "$tmp"
+
+# Only replace the active OpenVPN profile after the firewall update succeeded.
+install -o root -g root -m 600 "$tmp" "$OUTPUT"
+
+printf '%s\n' "$basename_selected" > /run/proton-selected
+printf '%s\n' "$protocol" > /run/proton-protocol
+
+echo "Kill switch updated successfully."

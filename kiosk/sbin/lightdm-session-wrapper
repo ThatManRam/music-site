@@ -1,0 +1,36 @@
+#!/bin/bash
+
+if [ "$(id -un)" = "kiosk" ]; then
+    unset WAYLAND_DISPLAY
+    export MOZ_ENABLE_WAYLAND=0
+
+    # Keep the screen awake. Done here (inside the X session) because the old
+    # kiosk-display.service ran before X was ready and always failed.
+    xset s off || true
+    xset -dpms || true
+    xset s noblank || true
+
+    # Minimal kiosk window manager
+    matchbox-window-manager \
+        -use_titlebar no \
+        -use_cursor yes &
+
+    # Give the window manager a moment to initialize
+    sleep 1
+
+    # Relaunch Firefox whenever it exits, so the scheduled memory-reclaim
+    # restart (kiosk-firefox-restart.timer) never drops back to the greeter.
+    while true; do
+        started=$(date +%s)
+        firefox -kiosk http://127.0.0.1:8765/kiosk_portal.html
+        # Back off if Firefox is crash-looping.
+        if [ $(( $(date +%s) - started )) -lt 15 ]; then
+            sleep 10
+        else
+            sleep 2
+        fi
+    done
+fi
+
+# Normal users still get XFCE
+exec /etc/X11/Xsession "$@"

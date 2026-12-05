@@ -1,0 +1,8 @@
+[Unit]
+Description=Update kiosk VPN status
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/update-kiosk-vpn-status

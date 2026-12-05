@@ -1,0 +1,7 @@
+[Unit]
+Description=Restart kiosk Firefox to reclaim memory
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/kiosk-firefox-restart
+TimeoutStartSec=4h

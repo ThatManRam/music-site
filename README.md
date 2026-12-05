@@ -87,6 +87,20 @@ export MUSIC_COOKIE_SECURE=1
 
 Do not enable this while accessing the server over HTTP, or the login cookie will not be sent.
 
+### HTTPS with Tailscale
+
+1. In the Tailscale admin console (DNS page), enable **HTTPS Certificates**.
+2. Publish the site on the tailnet (certificates are issued and renewed automatically):
+
+   ```bash
+   sudo tailscale serve --bg --https=443 http://127.0.0.1:5000
+   tailscale serve status
+   ```
+
+3. In `.env`, set `MUSIC_COOKIE_SECURE=1` and `MUSIC_TRUSTED_PROXIES=127.0.0.1`, then `sudo systemctl restart music-site`.
+
+The site is then at `https://<machine>.<tailnet>.ts.net`. `MUSIC_TRUSTED_PROXIES` lets the login rate limiter see each device's real tailnet IP instead of `127.0.0.1`; leave it empty if nothing proxies to the app. Plain `http://<lan-ip>:5000` logins stop working while `MUSIC_COOKIE_SECURE=1`.
+
 ## Security notes
 
 - Only HTTPS YouTube/SoundCloud hosts are accepted by the downloader.
@@ -260,3 +274,43 @@ of being created on the SD card.
   automatically created playlist name.
 - Track titles are stored as file names, truncated to a filesystem-safe length.
 - Rate limiting and the download lock are in-process, so keep Gunicorn at one worker.
+
+## Installing everything on a new machine
+
+`install.sh` sets up the Dockerised music site and the kiosk (LightDM + Firefox kiosk
+session, portal, idle logout, optional Proton VPN with kill switch) on a Debian/Ubuntu/
+Raspberry Pi OS box:
+
+```
+git clone <this repo> ~/music-site && cd ~/music-site
+sudo ./install.sh --music-paths /mnt/a/music:/mnt/b/music \
+    --vpn-pool ~/proton-profiles --vpn-auth ~/proton.auth
+sudo reboot
+```
+
+Omit `--vpn-pool/--vpn-auth` to skip the VPN and kill switch. `--no-kiosk` / `--no-music`
+install only one half. The VPN profiles and credentials are never stored in this repo.
+The kiosk user must be named `kiosk`. The kill switch blocks Docker's bridge network, so
+the music container runs with host networking.
+
+## Background
+
+The login page, music pages and kiosk portal use the looping galaxy animation in `static/galaxy.gif`
+(styled by `static/galaxy.css`; `install.sh` also copies the GIF next to the portal). Replace the GIF
+to change it; on slow hardware such as a Raspberry Pi, use a smaller/shorter one.
+
+The console login screen (LightDM) plays a looping heat-wave animation from
+`kiosk/share/greeter/heatwave.gif`. `lightdm-gtk-greeter` can only show a still image, so
+`kiosk/libexec/kiosk-greeter` is a small greeter built on `gir1.2-lightdm-1` that animates the GIF behind a
+login card. If it fails to start it hands over to the stock GTK greeter (showing `heatwave.png`). `install.sh`
+enables it only when `lightdm-gtk-greeter` is installed; delete `/etc/lightdm/lightdm.conf.d/51-kiosk-greeter.conf`
+and restart LightDM to go back to the stock greeter.
+
+## Staying awake
+
+The kiosk machine never sleeps or blanks: `install.sh` masks the suspend/hibernate targets, installs
+`/etc/systemd/logind.conf.d/50-kiosk-no-sleep.conf` (sleep button, lid and idle actions ignored) and
+`/etc/lightdm/lightdm.conf.d/52-kiosk-no-blank.conf` (no screensaver/DPMS on the login screen; the kiosk
+session disables them itself). The only scheduled restart is `kiosk-firefox-restart.timer` (Firefox, not the
+machine). Signed-in kiosk sessions are still logged out after 2 hours without input or audio
+(`IDLE_TIMEOUT` in `kiosk-session-watch.service`).

@@ -1,0 +1,57 @@
+#!/bin/bash
+# Gracefully restart the kiosk Firefox to reclaim leaked memory.
+# The session wrapper relaunches it automatically. Waits while audio is
+# playing so nobody's movie gets cut off.
+set -u
+
+MAX_WAIT_MIN="${MAX_WAIT_MIN:-180}"
+
+log() { echo "$*"; }
+
+audio_playing() {
+    grep -qs RUNNING /proc/asound/card*/pcm*p/sub*/status
+}
+
+firefox_pid() {
+    pgrep -u kiosk -x firefox -o
+}
+
+pid="$(firefox_pid || true)"
+if [ -z "$pid" ]; then
+    log "Kiosk Firefox is not running; nothing to do."
+    exit 0
+fi
+
+# Only restart if the session wrapper loop will bring Firefox back. Sessions
+# started with the old wrapper exec'd Firefox directly, so killing it would
+# log the kiosk out to the greeter.
+parent="$(ps -o ppid= -p "$pid" | tr -d ' ')"
+if ! tr '\0' ' ' < "/proc/$parent/cmdline" 2>/dev/null | grep -q lightdm-session-wrapper; then
+    log "Kiosk session predates the relaunch loop; skipping (log out/in or reboot once)."
+    exit 0
+fi
+
+waited=0
+while audio_playing; do
+    if [ "$waited" -ge "$MAX_WAIT_MIN" ]; then
+        log "Audio still playing after ${MAX_WAIT_MIN} min; skipping this restart."
+        exit 0
+    fi
+    sleep 60
+    waited=$((waited + 1))
+done
+
+rss_mb="$(ps -u kiosk -o rss= | awk '{s+=$1} END {printf "%d", s/1024}')"
+log "Restarting kiosk Firefox (pid $pid, kiosk RSS ${rss_mb} MB)."
+
+kill -TERM "$pid" 2>/dev/null || exit 0
+for _ in $(seq 1 30); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+done
+if kill -0 "$pid" 2>/dev/null; then
+    log "Firefox did not exit after 30s; forcing."
+    kill -KILL "$pid" 2>/dev/null || true
+fi
+
+log "Done; the session wrapper will relaunch Firefox."

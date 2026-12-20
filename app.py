@@ -1030,9 +1030,11 @@ def get_library_playlist(playlist_name):
                 continue
 
             try:
-                size = song.stat().st_size
+                info = song.stat()
             except OSError:
                 continue
+
+            size = info.st_size
 
             if size > MAX_AUDIO_FILE_BYTES:
                 continue
@@ -1046,6 +1048,9 @@ def get_library_playlist(playlist_name):
                 "drive_index": drive_index,
                 "size": format_bytes(size),
                 "size_bytes": size,
+                # Downloads, renames and moves keep the file's mtime, so it is
+                # when the song was added. The pages sort on this.
+                "added": int(info.st_mtime),
                 "url": url_for(
                     "serve_music",
                     drive_index=drive_index,
@@ -1173,6 +1178,9 @@ def download_single(
         "fragment_retries": 2,
         "continuedl": False,
         "overwrites": False,
+        # Keep the file's mtime as the download time ("date added"); don't
+        # back-date it from the server's Last-Modified header.
+        "updatetime": False,
         "restrictfilenames": True,
         "progress_hooks": [make_progress_hook(start + MAX_DOWNLOAD_SECONDS, progress_callback)],
         "max_filesize": MAX_AUDIO_FILE_BYTES,

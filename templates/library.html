@@ -27,6 +27,9 @@ input,select{box-sizing:border-box;width:100%;padding:10px 12px;border:1px solid
 audio{width:100%;max-width:560px;margin-top:9px}
 .empty{color:#aeb6c3;padding:20px 0}
 .hidden{display:none}
+.card-head{display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap}
+.card-head h2{margin:0}
+.card-head select{width:auto}
 @media(max-width:700px){
   main{padding:14px}
   .controls{grid-template-columns:1fr}
@@ -155,7 +158,18 @@ body{padding-bottom:92px}
 </section>
 
 <section id="playlistCard" class="card hidden">
+<div class="card-head">
 <h2 id="playlistTitle"></h2>
+<div>
+<label for="songSort">Sort by</label>
+<select id="songSort">
+<option value="added-desc">Recently added</option>
+<option value="added-asc">Oldest added</option>
+<option value="title-asc">Title A–Z</option>
+<option value="title-desc">Title Z–A</option>
+</select>
+</div>
+</div>
 <div id="songList"></div>
 </section>
 
@@ -167,6 +181,43 @@ const libraryStatus = document.getElementById("libraryStatus");
 const playlistCard = document.getElementById("playlistCard");
 const playlistTitle = document.getElementById("playlistTitle");
 const songList = document.getElementById("songList");
+const songSort = document.getElementById("songSort");
+const SORT_KEY = "musicSongSort";
+const titleCollator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+const addedFormat = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" });
+let loadedPlaylist = "";
+let loadedSongs = [];
+
+// Same sort choice (SORT_KEY) as the Player page.
+const SORTS = {
+    "added-desc": (a, b) => (b.added || 0) - (a.added || 0) || titleCollator.compare(a.title, b.title),
+    "added-asc": (a, b) => (a.added || 0) - (b.added || 0) || titleCollator.compare(a.title, b.title),
+    "title-asc": (a, b) => titleCollator.compare(a.title, b.title),
+    "title-desc": (a, b) => titleCollator.compare(b.title, a.title)
+};
+
+function readSort() {
+    try {
+        const value = localStorage.getItem(SORT_KEY);
+        return Object.prototype.hasOwnProperty.call(SORTS, value) ? value : "title-asc";
+    } catch (_) {
+        return "title-asc";
+    }
+}
+
+songSort.value = readSort();
+
+function sortedSongs(songs) {
+    return songs.slice().sort(SORTS[songSort.value] || SORTS["title-asc"]);
+}
+
+function songMeta(song) {
+    const parts = [song.size, `Drive ${song.drive_index + 1}`];
+    if (song.added) {
+        parts.push("Added " + addedFormat.format(new Date(song.added * 1000)));
+    }
+    return parts.join(" · ");
+}
 
 function setStatus(message) {
     libraryStatus.textContent = message || "";
@@ -201,7 +252,7 @@ function renderSongs(songs) {
         return;
     }
 
-    for (const song of songs) {
+    for (const song of sortedSongs(songs)) {
         const row = document.createElement("article");
         row.className = "song";
         row.dataset.path = song.path;
@@ -215,7 +266,7 @@ function renderSongs(songs) {
 
         const meta = document.createElement("div");
         meta.className = "song-meta";
-        meta.textContent = `${song.size} · Drive ${song.drive_index + 1}`;
+        meta.textContent = songMeta(song);
         details.appendChild(meta);
 
         const playButton = createButton("Play in mini-player", "primary");
@@ -272,7 +323,9 @@ async function loadPlaylist() {
         }
 
         playlistTitle.textContent = `${data.playlist} (${data.songs.length} song${data.songs.length === 1 ? "" : "s"})`;
-        renderSongs(data.songs);
+        loadedPlaylist = data.playlist;
+        loadedSongs = data.songs;
+        renderSongs(loadedSongs);
         playlistCard.classList.remove("hidden");
         setStatus(`Loaded ${data.songs.length} song${data.songs.length === 1 ? "" : "s"}.`);
     } catch (error) {
@@ -325,8 +378,7 @@ async function renameSong(row, song) {
         // and the Play button kept pointing at the old, now missing, URL.
         row.dataset.url = data.url;
         row.querySelector(".song-title").textContent = data.title;
-        row.querySelector(".song-meta").textContent =
-            `${song.size} · Drive ${song.drive_index + 1}`;
+        row.querySelector(".song-meta").textContent = songMeta(song);
         setStatus(`Renamed to ${data.title}.`);
     } catch (error) {
         setStatus(error.message || "Could not rename song.");
@@ -354,6 +406,7 @@ async function deleteSong(row, song) {
         }
 
         row.remove();
+        loadedSongs = loadedSongs.filter(item => item !== song);
         const remaining = songList.querySelectorAll(".song").length;
         playlistTitle.textContent = `${playlistSelect.value} (${remaining} song${remaining === 1 ? "" : "s"})`;
 
@@ -369,6 +422,18 @@ async function deleteSong(row, song) {
 
 loadButton.addEventListener("click", loadPlaylist);
 playlistSelect.addEventListener("change", loadPlaylist);
+songSort.addEventListener("change", () => {
+    try {
+        localStorage.setItem(SORT_KEY, songSort.value);
+    } catch (_) {}
+    if (!loadedPlaylist) {
+        return;
+    }
+    renderSongs(loadedSongs);
+    if (window.PersistentPlayer && window.PersistentPlayer.reorderQueue) {
+        window.PersistentPlayer.reorderQueue(loadedPlaylist, sortedSongs(loadedSongs));
+    }
+});
 </script>
 </main>
 <script src="{{ url_for('static', filename='persistent_player.js') }}"></script>

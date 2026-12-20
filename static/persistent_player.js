@@ -617,6 +617,38 @@
         playIndex(safeIndex, Boolean(shouldPlay));
     }
 
+    // A playlist page was re-sorted: put the queue in the new order without
+    // interrupting the current song. Songs the page didn't list (e.g. hidden
+    // by its search) keep their relative order at the end.
+    function reorderQueue(playlist, orderedSongs) {
+        const queue = Array.isArray(state.queue) ? state.queue : [];
+        if (!queue.length || !playlist || state.playlist !== playlist ||
+            (Array.isArray(state.shufflePlaylists) && state.shufflePlaylists.length) ||
+            !Array.isArray(orderedSongs)) {
+            return false;
+        }
+
+        const rank = new Map();
+        orderedSongs.forEach((song, index) => {
+            if (song && song.url && !rank.has(song.url)) {
+                rank.set(song.url, index);
+            }
+        });
+        const rankOf = index => rank.has(queue[index].url) ? rank.get(queue[index].url) : Infinity;
+        const order = queue.map((_, index) => index)
+            .sort((a, b) => (rankOf(a) - rankOf(b)) || (a - b));
+        const newIndexOf = new Map(order.map((oldIndex, newIndex) => [oldIndex, newIndex]));
+
+        state.queue = order.map(index => queue[index]);
+        state.currentIndex = newIndexOf.get(state.currentIndex) ?? 0;
+        state.history = (Array.isArray(state.history) ? state.history : [])
+            .map(index => newIndexOf.get(index))
+            .filter(Number.isInteger);
+        persistState();
+        updateControls();
+        return true;
+    }
+
     function playIndex(index, shouldPlay) {
         const queue = Array.isArray(state.queue) ? state.queue : [];
         if (!queue.length) {
@@ -1042,6 +1074,7 @@
 
     window.PersistentPlayer = {
         setQueue,
+        reorderQueue,
         playIndex,
         nextTrack,
         previousTrack,

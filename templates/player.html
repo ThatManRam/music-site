@@ -16,6 +16,10 @@ button.danger{background:#a52b2b}
 #songList{display:grid;gap:8px}
 .song{padding:12px;background:#0e1014;border-radius:9px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .song-title{flex:1;min-width:180px}
+.song-added{font-size:.8rem;color:#aeb6c3;white-space:nowrap}
+.list-tools{display:flex;gap:12px;flex-wrap:wrap;align-items:end;margin-top:14px}
+.list-tools>div{display:grid;gap:4px}
+.list-tools .grow{flex:1;min-width:200px}
 .persistent-player{position:fixed;left:0;right:0;bottom:0;z-index:1000;background:#181b21;border-top:1px solid #383d48;box-shadow:0 -4px 14px rgba(0,0,0,.35)}
 .persistent-player-inner{max-width:1100px;margin:auto;padding:7px 14px;display:grid;grid-template-columns:minmax(140px,1fr) auto;gap:6px 12px;align-items:center}
 .mini-song{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.88rem;font-weight:600}
@@ -128,8 +132,21 @@ body{padding-bottom:92px}
 <button id="deleteButton" type="button" class="danger">Delete playlist</button>
 </div>
 
+<div class="list-tools">
+<div class="grow">
 <label for="songSearch">Search playlist</label>
 <input id="songSearch" type="search" maxlength="100" placeholder="Search songs..." autocomplete="off">
+</div>
+<div>
+<label for="songSort">Sort by</label>
+<select id="songSort">
+<option value="added-desc">Recently added</option>
+<option value="added-asc">Oldest added</option>
+<option value="title-asc">Title A–Z</option>
+<option value="title-desc">Title Z–A</option>
+</select>
+</div>
+</div>
 <p id="songSearchStatus"></p>
 
 <div id="songList"></div>
@@ -143,8 +160,36 @@ const select = document.getElementById("playlistSelect");
 const list = document.getElementById("songList");
 const songSearch = document.getElementById("songSearch");
 const songSearchStatus = document.getElementById("songSearchStatus");
+const songSort = document.getElementById("songSort");
+const SORT_KEY = "musicSongSort";
+const titleCollator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+const addedFormat = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" });
 let currentIndex = 0;
 let currentSongs = [];
+
+// The Library page reads and writes the same SORT_KEY, and the player's queue
+// follows the chosen order.
+const SORTS = {
+    "added-desc": (a, b) => (b.added || 0) - (a.added || 0) || titleCollator.compare(a.title, b.title),
+    "added-asc": (a, b) => (a.added || 0) - (b.added || 0) || titleCollator.compare(a.title, b.title),
+    "title-asc": (a, b) => titleCollator.compare(a.title, b.title),
+    "title-desc": (a, b) => titleCollator.compare(b.title, a.title)
+};
+
+function readSort() {
+    try {
+        const value = localStorage.getItem(SORT_KEY);
+        return Object.prototype.hasOwnProperty.call(SORTS, value) ? value : "title-asc";
+    } catch (_) {
+        return "title-asc";
+    }
+}
+
+songSort.value = readSort();
+
+function sortedSongs(songs) {
+    return songs.slice().sort(SORTS[songSort.value] || SORTS["title-asc"]);
+}
 
 for (const name of Object.keys(playlists)) {
     const option = document.createElement("option");
@@ -161,7 +206,8 @@ if (savedPlayerState && savedPlayerState.playlist && playlists[savedPlayerState.
 function renderSongs() {
     const allSongs = playlists[select.value] || [];
     const query = songSearch.value.trim().toLocaleLowerCase();
-    currentSongs = allSongs.filter(song => !query || song.title.toLocaleLowerCase().includes(query));
+    const byDate = songSort.value.startsWith("added");
+    currentSongs = sortedSongs(allSongs.filter(song => !query || song.title.toLocaleLowerCase().includes(query)));
 
     list.replaceChildren();
     songSearchStatus.textContent = query
@@ -212,7 +258,14 @@ function renderSongs() {
         move.textContent = "Move";
         move.addEventListener("click", () => moveSong(song, moveSelect.value));
 
-        row.append(title, play, moveSelect, move);
+        row.append(title);
+        if (byDate && song.added) {
+            const added = document.createElement("span");
+            added.className = "song-added";
+            added.textContent = "Added " + addedFormat.format(new Date(song.added * 1000));
+            row.append(added);
+        }
+        row.append(play, moveSelect, move);
         list.appendChild(row);
     });
 }
@@ -265,6 +318,16 @@ async function moveSong(song, destination) {
 songSearch.addEventListener("input", () => {
     currentIndex = 0;
     renderSongs();
+});
+
+songSort.addEventListener("change", () => {
+    try {
+        localStorage.setItem(SORT_KEY, songSort.value);
+    } catch (_) {}
+    renderSongs();
+    if (window.PersistentPlayer && window.PersistentPlayer.reorderQueue) {
+        window.PersistentPlayer.reorderQueue(select.value, sortedSongs(playlists[select.value] || []));
+    }
 });
 
 select.addEventListener("change", () => {

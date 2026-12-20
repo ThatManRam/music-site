@@ -212,6 +212,8 @@ New downloads and new playlists are placed on the music drive with the most free
 
 Moving a song keeps it on the same drive whenever the destination playlist exists there (a simple rename); only otherwise is it copied to another drive. A playlist that becomes empty after a move is kept; delete playlists explicitly with **Delete playlist**.
 
+The Player and Library pages can sort a playlist by **Recently added**, **Oldest added**, **Title A–Z** or **Title Z–A**. The browser remembers the choice, and both pages share it. Playing a song queues the playlist in that order, and changing the sort while a playlist plays reorders what plays next without interrupting the current song. "Added" is the MP3's modification time, which downloads set to the download time and which moves and renames keep.
+
 
 ## Downloader Reset button
 

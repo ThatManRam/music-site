@@ -1,0 +1,43 @@
+#!/bin/bash
+# Passwords for viewing the kiosk screen remotely (kiosk-vnc.service).
+#
+#   kiosk-remote-passwd          generate new random passwords and print them
+#   kiosk-remote-passwd --show   print the current passwords
+#
+# The control password allows keyboard and mouse; the view password only
+# watches. VNC uses at most 8 characters of a password.
+set -euo pipefail
+
+FILE=/etc/kiosk-remote/passwd
+
+[ "$(id -u)" -eq 0 ] || { echo "Run as root: sudo $0 $*" >&2; exit 1; }
+
+show() {
+    [ -f "$FILE" ] || { echo "No passwords set yet; run: sudo $0" >&2; exit 1; }
+    echo "Control (keyboard + mouse): $(sed -n 1p "$FILE")"
+    echo "View only:                  $(sed -n 3p "$FILE")"
+}
+
+case "${1:-}" in
+    --show) show; exit 0 ;;
+    "") ;;
+    *) sed -n '2,8p' "$0"; exit 1 ;;
+esac
+
+gen() {
+    # No look-alike characters (0/O, 1/l/I) so the passwords are easy to type.
+    python3 -c 'import secrets; a = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"; print("".join(secrets.choice(a) for _ in range(8)))'
+}
+
+control="$(gen)"
+view="$(gen)"
+while [ "$view" = "$control" ]; do view="$(gen)"; done
+
+install -d -m 700 /etc/kiosk-remote
+umask 077
+printf '%s\n__BEGIN_VIEWONLY__\n%s\n' "$control" "$view" > "$FILE.tmp"
+mv "$FILE.tmp" "$FILE"
+
+# x11vnc reads the file at start-up; drop current viewers onto the new passwords.
+systemctl try-restart kiosk-vnc.service 2>/dev/null || true
+show

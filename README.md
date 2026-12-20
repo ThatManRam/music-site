@@ -289,7 +289,8 @@ sudo reboot
 ```
 
 Omit `--vpn-pool/--vpn-auth` to skip the VPN and kill switch. `--no-kiosk` / `--no-music`
-install only one half. The VPN profiles and credentials are never stored in this repo.
+install only one half. Add `--remote` for [remote view](#remote-view-over-tailscale). The VPN
+profiles and credentials are never stored in this repo.
 The kiosk user must be named `kiosk`. The kill switch blocks Docker's bridge network, so
 the music container runs with host networking.
 
@@ -314,3 +315,47 @@ The kiosk machine never sleeps or blanks: `install.sh` masks the suspend/hiberna
 session disables them itself). The only scheduled restart is `kiosk-firefox-restart.timer` (Firefox, not the
 machine). Signed-in kiosk sessions are still logged out after 2 hours without input or audio
 (`IDLE_TIMEOUT` in `kiosk-session-watch.service`).
+
+## Network auto-recovery
+
+The kiosk brings itself back after a router or Wi-Fi outage. Ubuntu's NetworkManager on its own gives up
+after 4 attempts and can wedge if the Wi-Fi card's scan gets stuck. To stop that, `install.sh` installs:
+
+- `/etc/NetworkManager/conf.d/kiosk-wifi.conf`: retry autoconnect forever, Wi-Fi power saving off.
+- `kiosk-net-watchdog.timer`: every 30 s, pings the router. While the router can't be reached it escalates:
+
+  | Time without the router | Action |
+  |---|---|
+  | 1 min, then every minute | Reconnect the saved Wi-Fi network |
+  | 5 min, then every 10 min | Restart wpa_supplicant/NetworkManager |
+  | 10 min, then every 10 min | Reset the Wi-Fi driver |
+  | 30 min | Reboot, at most once per outage |
+
+  When the network is back, it restarts the VPN tunnel on the same server and starts any stopped
+  `tailscaled`/`docker`/`music-site` services.
+- `openvpn-client@proton.service.d/restart.conf`: the VPN client restarts itself if it exits.
+
+While the router is unreachable the VPN status shows `offline`, and those failures don't trigger a
+switch to another VPN server. Override the timings in `/etc/default/kiosk-net-watchdog`, for example
+`REBOOT_AFTER=0` to never reboot. See the header of `kiosk/sbin/kiosk-net-watchdog` for all settings.
+Watch the logs with `journalctl -t kiosk-net -t kiosk-vpn`.
+
+## Remote view over Tailscale
+
+`sudo ./install.sh --remote` lets you watch, and optionally control, the kiosk screen from your
+Tailscale devices in a web browser:
+
+- Open `https://<kiosk tailscale name>:8443/` (for example `https://music.tail2872bd.ts.net:8443/`)
+  and choose **Watch** (view only) or **Control** (keyboard and mouse). It shows the login screen
+  and the kiosk session as they appear on the monitor.
+- Two passwords: the **view** password can only watch. The **control** password also sends
+  keyboard and mouse input, and the server enforces this whichever button you pick. Show them with
+  `sudo kiosk-remote-passwd --show`. Run `sudo kiosk-remote-passwd` to make new ones (this
+  disconnects current viewers). VNC uses at most 8 characters of each password.
+- `x11vnc` (`kiosk-vnc.service`) and the noVNC web viewer (`kiosk-novnc.service`) listen on
+  127.0.0.1 only and are restricted to loopback by systemd. `tailscale serve --https=8443`
+  publishes the viewer with HTTPS to your tailnet only, so it can't be reached from the LAN or the
+  internet. If Tailscale wasn't connected during install, run
+  `sudo tailscale serve --bg --https=8443 http://127.0.0.1:6080` afterwards.
+- To turn it off: `sudo tailscale serve --https=8443 off` and
+  `sudo systemctl disable --now kiosk-vnc kiosk-novnc`.

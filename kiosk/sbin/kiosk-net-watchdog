@@ -1,0 +1,188 @@
+#!/bin/bash
+# Bring the machine back online after router or Wi-Fi outages.
+# Runs every 30s from kiosk-net-watchdog.timer. While the LAN router doesn't
+# answer it escalates, one step per run:
+#   re-activate the Wi-Fi profile    every minute,    from 1 min
+#   restart wpa_supplicant + NM      every 10 min,    from 5 min
+#   reset the Wi-Fi driver           every 10 min,    from 10 min
+#   reboot                           once per outage, at 30 min
+# When the router answers again it restarts a dead VPN tunnel and starts any
+# enabled services that stopped. Override the settings below in
+# /etc/default/kiosk-net-watchdog (REBOOT_AFTER=0 disables the reboot).
+set -u
+
+RECONNECT_AFTER=60
+RECONNECT_EVERY=60
+RESTART_AFTER=300
+RESTART_EVERY=600
+RESET_AFTER=600
+RESET_EVERY=600
+REBOOT_AFTER=1800
+SERVICES="tailscaled.service docker.service music-site.service"
+# shellcheck source=/dev/null
+[ -r /etc/default/kiosk-net-watchdog ] && . /etc/default/kiosk-net-watchdog
+
+STATE_DIR=/run/kiosk-net
+# Kept on disk so the machine reboots at most once per outage.
+REBOOT_MARK=/var/lib/kiosk-net-watchdog/rebooted
+VPN_UNIT=openvpn-client@proton.service
+
+mkdir -p "$STATE_DIR"
+now="$(date +%s)"
+
+log() { logger -t kiosk-net -- "$*"; }
+get() { cat "$STATE_DIR/$1" 2>/dev/null || echo 0; }
+put() { echo "$2" > "$STATE_DIR/$1"; }
+
+# A default gateway answers ping, or ARP shows it alive (for routers that drop ICMP).
+lan_ok() {
+    local gw dev
+    while read -r gw dev; do
+        ping -n -q -c 3 -i 0.3 -W 2 -I "$dev" "$gw" >/dev/null 2>&1 && return 0
+        ip -4 neigh show to "$gw" dev "$dev" 2>/dev/null | grep -q REACHABLE && return 0
+    done < <(ip -4 route show default 2>/dev/null |
+             awk '{ g = d = ""
+                    for (i = 1; i < NF; i++) { if ($i == "via") g = $(i + 1); if ($i == "dev") d = $(i + 1) }
+                    if (g != "" && d != "") print g, d }')
+    return 1
+}
+
+vpn_ok() {
+    local gw
+    gw="$(ip -4 route show dev tun0 2>/dev/null |
+          awk '{ for (i = 1; i < NF; i++) if ($i == "via") { print $(i + 1); exit } }')"
+    [ -n "$gw" ] && ping -n -q -c 2 -i 0.5 -W 3 -I tun0 "$gw" >/dev/null 2>&1
+}
+
+wifi_interfaces() {
+    local d
+    for d in /sys/class/net/*; do
+        [ -d "$d/wireless" ] && basename "$d"
+    done
+}
+
+# Autoconnect Wi-Fi profile with the highest priority, then the most recently used.
+best_wifi_profile() {
+    nmcli -t -f UUID,TYPE,AUTOCONNECT,AUTOCONNECT-PRIORITY,TIMESTAMP connection show 2>/dev/null |
+        awk -F: '$2 == "802-11-wireless" && $3 == "yes" { print $4, $5, $1 }' |
+        sort -k1,1nr -k2,2nr | awk 'NR == 1 { print $3 }'
+}
+
+reconnect() {
+    local uuid out
+    command -v nmcli >/dev/null || return 0
+    if [ "$(nmcli radio wifi 2>/dev/null)" = disabled ]; then
+        log "Wi-Fi radio was off; turning it on."
+        nmcli radio wifi on
+    fi
+    uuid="$(best_wifi_profile)"
+    [ -n "$uuid" ] || return 0
+    nmcli device wifi rescan >/dev/null 2>&1 || true
+    if out="$(nmcli --wait 45 connection up uuid "$uuid" 2>&1)"; then
+        log "Wi-Fi reconnected."
+    else
+        log "Wi-Fi reconnect failed: $(grep -m1 '^Error' <<<"$out" || head -n 1 <<<"$out")"
+    fi
+}
+
+restart_network_stack() {
+    local u
+    log "Restarting the network stack."
+    for u in wpa_supplicant.service NetworkManager.service dhcpcd.service; do
+        if systemctl is-active --quiet "$u" || systemctl is-enabled --quiet "$u" 2>/dev/null; then
+            systemctl restart "$u"
+        fi
+    done
+}
+
+# Unbind and rebind each Wi-Fi device's driver: clears a wedged card or firmware.
+reset_wifi_driver() {
+    local ifname path drv bus id
+    for ifname in $(wifi_interfaces); do
+        path="$(readlink -f "/sys/class/net/$ifname/device")" || continue
+        [ -e "$path/driver" ] || continue
+        drv="$(basename "$(readlink -f "$path/driver")")"
+        bus="$(basename "$(readlink -f "$path/subsystem")")"
+        id="$(basename "$path")"
+        log "Resetting Wi-Fi driver $drv for $ifname ($id)."
+        echo "$id" > "/sys/bus/$bus/drivers/$drv/unbind" || continue
+        sleep 3
+        echo "$id" > "/sys/bus/$bus/drivers/$drv/bind" ||
+            log "Rebinding $drv to $id failed."
+    done
+}
+
+vpn_recently_started() {
+    local started up
+    started="$(systemctl show -p ActiveEnterTimestampMonotonic --value "$VPN_UNIT" 2>/dev/null)"
+    up="$(cut -d. -f1 /proc/uptime)"
+    [ "${started:-0}" -gt 0 ] && [ $(( up - started / 1000000 )) -lt 60 ]
+}
+
+bring_up() {
+    local u
+    if systemctl is-enabled --quiet "$VPN_UNIT" 2>/dev/null && ! vpn_ok; then
+        mkdir -p /run/kiosk-status
+        # Same lock as process-kiosk-vpn-switch, so we never race a server switch;
+        # if a switch just restarted the tunnel, leave it to finish connecting.
+        (
+            flock -w 60 9
+            if ! vpn_recently_started; then
+                log "VPN tunnel is down; restarting it."
+                systemctl restart "$VPN_UNIT"
+            fi
+        ) 9>/run/kiosk-status/.switch.lock
+    fi
+    for u in $SERVICES; do
+        if systemctl is-enabled --quiet "$u" 2>/dev/null && ! systemctl is-active --quiet "$u"; then
+            log "Starting $u."
+            systemctl start --no-block "$u"
+        fi
+    done
+    if [ -e /etc/systemd/system/kiosk-vpn-status.service ]; then
+        systemctl start --no-block kiosk-vpn-status.service
+    fi
+}
+
+down_since="$(get down_since)"
+
+if lan_ok; then
+    if [ "$down_since" -gt 0 ]; then
+        log "Network is back after $(( now - down_since ))s; checking services."
+        rm -f "$STATE_DIR"/down_since "$STATE_DIR"/last_*
+        bring_up
+    fi
+    rm -f "$REBOOT_MARK"
+    exit 0
+fi
+
+if [ "$down_since" -eq 0 ]; then
+    put down_since "$now"
+    log "Lost contact with the router."
+    exit 0
+fi
+
+down_for=$(( now - down_since ))
+
+due() {  # due STEP AFTER EVERY
+    [ "$down_for" -ge "$2" ] && [ $(( now - $(get "last_$1") )) -ge "$3" ]
+}
+
+if [ "$REBOOT_AFTER" -gt 0 ] && [ "$down_for" -ge "$REBOOT_AFTER" ] && [ ! -e "$REBOOT_MARK" ]; then
+    mkdir -p "$(dirname "$REBOOT_MARK")"
+    echo "$now" > "$REBOOT_MARK"
+    sync
+    log "Network down for ${down_for}s; rebooting (once per outage)."
+    systemctl reboot
+elif due reset "$RESET_AFTER" "$RESET_EVERY"; then
+    put last_reset "$now"
+    put last_reconnect "$now"
+    reset_wifi_driver
+elif due restart "$RESTART_AFTER" "$RESTART_EVERY"; then
+    put last_restart "$now"
+    put last_reconnect "$now"
+    restart_network_stack
+elif due reconnect "$RECONNECT_AFTER" "$RECONNECT_EVERY"; then
+    put last_reconnect "$now"
+    reconnect
+fi

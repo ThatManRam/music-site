@@ -1,0 +1,8 @@
+[Unit]
+Description=Reconnect the network and restart services after an outage
+
+[Service]
+Type=oneshot
+TimeoutStartSec=150
+LogLevelMax=notice
+ExecStart=/usr/local/sbin/kiosk-net-watchdog

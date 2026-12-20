@@ -1,0 +1,26 @@
+[Unit]
+Description=Kiosk screen sharing web viewer (noVNC on 127.0.0.1:6080, published only via Tailscale)
+After=network.target kiosk-vnc.service
+
+[Service]
+Type=simple
+DynamicUser=true
+ExecStart=/usr/bin/websockify --web /usr/local/share/kiosk-remote 127.0.0.1:6080 127.0.0.1:5900
+Restart=always
+RestartSec=2
+
+# Reached only by `tailscale serve` over loopback.
+IPAddressAllow=localhost
+IPAddressDeny=any
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

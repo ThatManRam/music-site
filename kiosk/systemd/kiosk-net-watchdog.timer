@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the network every 30 seconds
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=30
+AccuracySec=5
+Unit=kiosk-net-watchdog.service
+
+[Install]
+WantedBy=timers.target

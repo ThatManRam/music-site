@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kiosk remote view</title>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#101216;color:#eee;font-family:system-ui,sans-serif}
+main{width:min(420px,calc(100vw - 32px));background:#181b21;border-radius:16px;padding:28px;box-sizing:border-box}
+h1{margin:0 0 6px;font-size:1.5rem}
+p{color:#aeb6c3;line-height:1.45}
+a{display:block;margin:14px 0;padding:16px;border-radius:12px;color:#fff;text-decoration:none;font-weight:700;text-align:center}
+.watch{background:#2b6df3}
+.control{background:#a5532b}
+small{display:block;font-weight:400;opacity:.85;margin-top:4px}
+</style>
+</head>
+<body>
+<main>
+<h1>Kiosk remote view</h1>
+<p>Only reachable from your Tailscale devices. You'll be asked for the VNC password.</p>
+<a class="watch" href="vnc.html?autoconnect=true&amp;resize=scale&amp;view_only=true&amp;reconnect=true&amp;reconnect_delay=2000&amp;show_dot=true&amp;path=websockify">Watch<small>View only, no keyboard or mouse</small></a>
+<a class="control" href="vnc.html?autoconnect=true&amp;resize=scale&amp;reconnect=true&amp;reconnect_delay=2000&amp;show_dot=true&amp;path=websockify">Control<small>Keyboard and mouse (needs the control password)</small></a>
+</main>
+</body>
+</html>

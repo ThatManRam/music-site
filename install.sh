@@ -13,6 +13,8 @@
 #   --no-kiosk            Only install the Dockerised music site
 #   --no-music            Only install the kiosk
 #   --no-desktop          Don't install XFCE (the normal-user desktop)
+#   --remote              Remote view/control of the kiosk screen from your
+#                         Tailscale devices (x11vnc + noVNC via tailscale serve)
 #   --help
 #
 # Idempotent: safe to re-run to update files.
@@ -30,6 +32,7 @@ LAN_SUBNET=""
 DO_KIOSK=1
 DO_MUSIC=1
 DO_DESKTOP=1
+DO_REMOTE=0
 
 log()  { printf '\n\033[1;32m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33mWARNING: %s\033[0m\n' "$*" >&2; }
@@ -45,7 +48,8 @@ while [ $# -gt 0 ]; do
         --no-kiosk)    DO_KIOSK=0; shift ;;
         --no-music)    DO_MUSIC=0; shift ;;
         --no-desktop)  DO_DESKTOP=0; shift ;;
-        --help|-h)     sed -n '2,22p' "$0"; exit 0 ;;
+        --remote)      DO_REMOTE=1; shift ;;
+        --help|-h)     sed -n '2,/^# Idempotent/p' "$0"; exit 0 ;;
         *) die "Unknown option: $1" ;;
     esac
 done
@@ -248,6 +252,7 @@ install_kiosk() {
     fi
     [ "$DO_DESKTOP" -eq 1 ] && pkgs+=(xfce4)
     [ "$ENABLE_VPN" -eq 1 ] && pkgs+=(openvpn nftables iputils-ping)
+    [ "$DO_REMOTE" -eq 1 ] && pkgs+=(x11vnc novnc websockify)
     apt-get update -qq
     apt-get install -y -qq "${pkgs[@]}"
 
@@ -281,6 +286,11 @@ install_kiosk() {
     install -m 644 "$KIOSK_DIR"/etc/52-kiosk-no-blank.conf /etc/lightdm/lightdm.conf.d/52-kiosk-no-blank.conf
     install -d /etc/systemd/logind.conf.d
     install -m 644 "$KIOSK_DIR"/etc/kiosk-logind-no-sleep.conf /etc/systemd/logind.conf.d/50-kiosk-no-sleep.conf
+    # Never stop retrying Wi-Fi; kiosk-net-watchdog handles what NetworkManager can't.
+    if [ -d /etc/NetworkManager/conf.d ]; then
+        install -m 644 "$KIOSK_DIR"/etc/kiosk-networkmanager.conf /etc/NetworkManager/conf.d/kiosk-wifi.conf
+        systemctl reload NetworkManager 2>/dev/null || true
+    fi
     # Forget a previously remembered (e.g. Wayland) session for the kiosk user.
     sed -i "s|^XSession=.*|XSession=$x_session|" /var/lib/AccountsService/users/"$KIOSK_USER" 2>/dev/null || true
     sed -i "s|^Session=.*|Session=$x_session|" /home/"$KIOSK_USER"/.dmrc 2>/dev/null || true
@@ -298,11 +308,13 @@ install_kiosk() {
     fi
 
     local units=(kiosk-web.service kiosk-session-watch.service kiosk-logout.path
-                 kiosk-logout.service kiosk-firefox-restart.service kiosk-firefox-restart.timer)
+                 kiosk-logout.service kiosk-firefox-restart.service kiosk-firefox-restart.timer
+                 kiosk-net-watchdog.service kiosk-net-watchdog.timer)
     if [ "$ENABLE_VPN" -eq 1 ]; then
         units+=(kiosk-vpn-status.service kiosk-vpn-status.timer kiosk-vpn-switch.service
                 kiosk-vpn-switch.path kiosk-vpn-heal.service)
     fi
+    [ "$DO_REMOTE" -eq 1 ] && units+=(kiosk-vnc.service kiosk-novnc.service)
     local u
     for u in "${units[@]}"; do
         install -m 644 "$KIOSK_DIR/systemd/$u" /etc/systemd/system/"$u"
@@ -311,6 +323,9 @@ install_kiosk() {
         install -d /etc/systemd/system/kiosk-vpn-status.service.d
         install -m 644 "$KIOSK_DIR/systemd/kiosk-vpn-status-quiet.conf" \
             /etc/systemd/system/kiosk-vpn-status.service.d/quiet.conf
+        install -d /etc/systemd/system/openvpn-client@proton.service.d
+        install -m 644 "$KIOSK_DIR/systemd/openvpn-restart.conf" \
+            /etc/systemd/system/openvpn-client@proton.service.d/restart.conf
     fi
 
     if [ "$ENABLE_VPN" -eq 1 ]; then
@@ -344,11 +359,49 @@ install_kiosk() {
     if systemctl is-enabled gdm3 >/dev/null 2>&1; then systemctl disable gdm3; fi
     systemctl enable --force lightdm
     systemctl set-default graphical.target
-    local enable=(kiosk-web.service kiosk-session-watch.service kiosk-logout.path kiosk-firefox-restart.timer)
+    local enable=(kiosk-web.service kiosk-session-watch.service kiosk-logout.path kiosk-firefox-restart.timer
+                  kiosk-net-watchdog.timer)
     [ "$ENABLE_VPN" -eq 1 ] && enable+=(kiosk-vpn-status.timer kiosk-vpn-switch.path)
     systemctl enable --now "${enable[@]}"
 
+    [ "$DO_REMOTE" -eq 1 ] && install_remote
+
     echo "Kiosk installed. Reboot to start the graphical login: sudo reboot"
+}
+
+# ---------------------------------------------------------------------------
+# Remote view of the kiosk screen (Tailscale only)
+# ---------------------------------------------------------------------------
+install_remote() {
+    log "Configuring remote view"
+    # noVNC plus our landing page; websockify serves this directory.
+    local web=/usr/local/share/kiosk-remote f
+    install -d "$web"
+    for f in /usr/share/novnc/*; do
+        [ "$(basename "$f")" = index.html ] && continue
+        ln -sfn "$f" "$web/"
+    done
+    rm -f "$web/index.html"
+    install -m 644 "$KIOSK_DIR"/share/remote/index.html "$web/index.html"
+
+    if [ ! -f /etc/kiosk-remote/passwd ]; then
+        echo "Remote view passwords (show again with: sudo kiosk-remote-passwd --show):"
+        /usr/local/sbin/kiosk-remote-passwd
+    fi
+    systemctl enable kiosk-vnc.service kiosk-novnc.service
+    systemctl restart kiosk-vnc.service kiosk-novnc.service
+
+    # VNC and websockify listen on 127.0.0.1 only; tailscale serve publishes the
+    # viewer over HTTPS to your tailnet (never the LAN or the internet).
+    if command -v tailscale >/dev/null && tailscale status >/dev/null 2>&1 \
+        && timeout 30 tailscale serve --bg --https=8443 http://127.0.0.1:6080 >/dev/null; then
+        local host
+        host="$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+        echo "Remote view: https://$host:8443/"
+    else
+        warn "Tailscale is not connected (or HTTPS certificates are off). After 'tailscale up', run:"
+        warn "  sudo tailscale serve --bg --https=8443 http://127.0.0.1:6080"
+    fi
 }
 
 [ "$DO_MUSIC" -eq 1 ] && install_music

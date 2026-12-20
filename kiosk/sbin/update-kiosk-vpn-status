@@ -89,6 +89,11 @@ elif [ "$switching" = true ]; then
     # A switch is in progress; don't count its downtime as failures.
     rm -f "$SINCE_FILE"
     echo 0 > "$FAILS_FILE"
+elif [ "$state" = "offline" ]; then
+    # The router is down, not the VPN server: kiosk-net-watchdog restarts the
+    # tunnel once the LAN is back, so don't count this toward a server switch.
+    rm -f "$SINCE_FILE"
+    echo 0 > "$FAILS_FILE"
 else
     rm -f "$SINCE_FILE"
     fails="$(read_file "$FAILS_FILE")"
@@ -98,8 +103,7 @@ else
     last_heal="$(read_file "$LAST_HEAL_FILE")"
     last_heal="${last_heal:-0}"
 
-    if [ "$state" != "offline" ] &&
-       [ "$fails" -ge "$HEAL_AFTER_FAILS" ] &&
+    if [ "$fails" -ge "$HEAL_AFTER_FAILS" ] &&
        [ $(( now - last_heal )) -ge "$HEAL_COOLDOWN" ]; then
         logger -t kiosk-vpn "VPN unhealthy for $fails checks; switching to a new server."
         echo "$now" > "$LAST_HEAL_FILE"

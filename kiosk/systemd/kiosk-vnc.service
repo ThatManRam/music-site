@@ -1,0 +1,33 @@
+[Unit]
+Description=Kiosk screen sharing (x11vnc on 127.0.0.1:5900, published only via Tailscale)
+After=lightdm.service
+ConditionPathExists=/etc/kiosk-remote/passwd
+# Keep retrying while X is restarted (greeter <-> session, lightdm restarts).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# LightDM runs one X server on :0 for both the login screen and the kiosk
+# session, authorised by root's LightDM cookie. x11vnc exits when that X
+# server goes away and systemd starts it again on the new one.
+# Passwords: first line full control, lines after __BEGIN_VIEWONLY__ view only.
+ExecStart=/usr/bin/x11vnc -display :0 -auth /var/run/lightdm/root/:0 \
+    -localhost -rfbport 5900 -forever -shared \
+    -passwdfile /etc/kiosk-remote/passwd \
+    -xkb -repeat -nobell -nolookup -noxrecord
+Restart=always
+RestartSec=3
+
+# Only loopback traffic (websockify -> x11vnc), even if misconfigured.
+IPAddressAllow=localhost
+IPAddressDeny=any
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=graphical.target

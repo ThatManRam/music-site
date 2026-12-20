@@ -314,9 +314,29 @@ and restart LightDM to go back to the stock greeter.
 The kiosk machine never sleeps or blanks: `install.sh` masks the suspend/hibernate targets, installs
 `/etc/systemd/logind.conf.d/50-kiosk-no-sleep.conf` (sleep button, lid and idle actions ignored) and
 `/etc/lightdm/lightdm.conf.d/52-kiosk-no-blank.conf` (no screensaver/DPMS on the login screen; the kiosk
-session disables them itself). The only scheduled restart is `kiosk-firefox-restart.timer` (Firefox, not the
-machine). Signed-in kiosk sessions are still logged out after 2 hours without input or audio
+session disables them itself). The only scheduled restart is the maintenance reboot below. Signed-in
+kiosk sessions are still logged out after 2 hours without input or audio
 (`IDLE_TIMEOUT` in `kiosk-session-watch.service`).
+
+## Automatic updates
+
+`kiosk-maintenance.timer` runs at 04:00 every 3 days (the 1st, 4th, 7th, ... of the month). It waits
+until the kiosk is free: no audio playing, and either nobody signed in or the session idle for 30 minutes.
+Then it closes the kiosk screen and:
+
+1. upgrades all apt packages (`full-upgrade`, keeping your edited config files), then autoremoves;
+2. refreshes snaps (Ubuntu's Firefox can't update while it's running) and flatpaks, if installed;
+3. rebuilds the music site's Docker image with `--pull --no-cache`, so the Python base image, ffmpeg
+   and yt-dlp are current;
+4. reboots, which applies kernel updates and frees Firefox's memory.
+
+If the kiosk is still busy after 3 hours, it skips until the next window. A missed window (machine off)
+isn't made up at boot. Ubuntu's daily unattended security updates still run in between.
+
+Settings go in `/etc/default/kiosk-maintenance`: `MAX_WAIT_MIN`, `IDLE_SECS`, and `REBOOT=0` to restart
+the music site and login screen instead of rebooting. Run an update now without rebooting with
+`sudo systemd-run --wait -u kiosk-maintenance-now kiosk-maintenance --no-reboot`. Check the next run with
+`systemctl list-timers kiosk-maintenance.timer`, and the logs with `journalctl -t kiosk-maintenance`.
 
 ## Network auto-recovery
 

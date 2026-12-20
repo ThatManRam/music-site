@@ -1,0 +1,12 @@
+[Unit]
+Description=Update all packages and reboot the kiosk every 3 days
+
+[Timer]
+# 04:00 on days 1, 4, 7, ... of each month (roughly every 3 days). Not
+# Persistent: a missed window waits for the next one instead of rebooting
+# right after the machine starts up.
+OnCalendar=*-*-01/3 04:00:00
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

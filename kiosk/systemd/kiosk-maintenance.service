@@ -1,0 +1,11 @@
+[Unit]
+Description=Update all packages and reboot the kiosk
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/kiosk-maintenance
+SyslogIdentifier=kiosk-maintenance
+# Up to 3h waiting for the kiosk to be free, plus the updates themselves.
+TimeoutStartSec=8h

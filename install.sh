@@ -304,11 +304,16 @@ install_kiosk() {
     # Session wrapper must run firefox-esr if that is what is installed.
     if ! command -v firefox >/dev/null && command -v firefox-esr >/dev/null; then
         sed -i 's|^\(\s*\)firefox -kiosk|\1firefox-esr -kiosk|' /usr/local/sbin/lightdm-session-wrapper
-        sed -i 's|pgrep -u kiosk -x firefox -o|pgrep -u kiosk -x firefox-esr -o|' /usr/local/sbin/kiosk-firefox-restart
+    fi
+
+    # Replaced by kiosk-maintenance (updates + reboot on the same schedule).
+    if [ -e /etc/systemd/system/kiosk-firefox-restart.timer ]; then
+        systemctl disable --now kiosk-firefox-restart.timer 2>/dev/null || true
+        rm -f /etc/systemd/system/kiosk-firefox-restart.{service,timer} /usr/local/sbin/kiosk-firefox-restart
     fi
 
     local units=(kiosk-web.service kiosk-session-watch.service kiosk-logout.path
-                 kiosk-logout.service kiosk-firefox-restart.service kiosk-firefox-restart.timer
+                 kiosk-logout.service kiosk-maintenance.service kiosk-maintenance.timer
                  kiosk-net-watchdog.service kiosk-net-watchdog.timer)
     if [ "$ENABLE_VPN" -eq 1 ]; then
         units+=(kiosk-vpn-status.service kiosk-vpn-status.timer kiosk-vpn-switch.service
@@ -359,7 +364,7 @@ install_kiosk() {
     if systemctl is-enabled gdm3 >/dev/null 2>&1; then systemctl disable gdm3; fi
     systemctl enable --force lightdm
     systemctl set-default graphical.target
-    local enable=(kiosk-web.service kiosk-session-watch.service kiosk-logout.path kiosk-firefox-restart.timer
+    local enable=(kiosk-web.service kiosk-session-watch.service kiosk-logout.path kiosk-maintenance.timer
                   kiosk-net-watchdog.timer)
     [ "$ENABLE_VPN" -eq 1 ] && enable+=(kiosk-vpn-status.timer kiosk-vpn-switch.path)
     systemctl enable --now "${enable[@]}"

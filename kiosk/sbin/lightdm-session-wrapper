@@ -18,8 +18,8 @@ if [ "$(id -un)" = "kiosk" ]; then
     # Give the window manager a moment to initialize
     sleep 1
 
-    # Relaunch Firefox whenever it exits, so the scheduled memory-reclaim
-    # restart (kiosk-firefox-restart.timer) never drops back to the greeter.
+    # Relaunch Firefox whenever it exits (e.g. a crash), so the kiosk never
+    # drops back to the greeter.
     while true; do
         started=$(date +%s)
         firefox -kiosk http://127.0.0.1:8765/kiosk_portal.html

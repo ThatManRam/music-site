@@ -1,0 +1,133 @@
+#!/bin/bash
+# Scheduled maintenance, run by kiosk-maintenance.timer (04:00 every 3 days):
+# wait until nobody is using the kiosk, update everything, then reboot.
+#   - apt packages (full upgrade, keeping local config files)
+#   - snaps, e.g. Ubuntu's Firefox, which can't update while it is running
+#   - flatpaks, if installed
+#   - the music site's Docker image, rebuilt from scratch so its base image
+#     and yt-dlp are current
+# The reboot applies kernel/library updates and reclaims Firefox's memory.
+# If the kiosk stays busy for MAX_WAIT_MIN it skips until the next window.
+# Override the settings below in /etc/default/kiosk-maintenance.
+# Run "kiosk-maintenance --no-reboot" to update now without rebooting.
+set -u
+
+MAX_WAIT_MIN=180   # give up if still busy after this long
+IDLE_SECS=1800     # a signed-in kiosk counts as busy until idle this long
+REBOOT=1           # 0: restart the kiosk screen and music site instead
+# shellcheck source=/dev/null
+[ -r /etc/default/kiosk-maintenance ] && . /etc/default/kiosk-maintenance
+[ "${1:-}" = "--no-reboot" ] && REBOOT=0
+
+MUSIC_UNIT=music-site.service
+failed=()
+
+log() { echo "$*"; }
+
+audio_playing() {
+    grep -qs RUNNING /proc/asound/card*/pcm*p/sub*/status
+}
+
+# Echo why the kiosk is busy; fail when it is free.
+busy_reason() {
+    local status idle updated
+    if audio_playing; then
+        echo "audio is playing"
+        return 0
+    fi
+    # Written every 20s by kiosk-session-watch; idle_s already counts playback.
+    status="$(cat /run/kiosk-status/session.json 2>/dev/null)"
+    updated="$(sed -n 's/.*"updated": \([0-9]*\).*/\1/p' <<<"$status")"
+    if grep -q '"active": true' <<<"$status" &&
+       [ $(( $(date +%s) - ${updated:-0} )) -lt 300 ]; then
+        idle="$(sed -n 's/.*"idle_s": \([0-9]*\).*/\1/p' <<<"$status")"
+        if [ "${idle:-0}" -lt "$IDLE_SECS" ]; then
+            echo "someone is using the kiosk"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+step() {
+    local name="$1"
+    shift
+    log "== $name"
+    if ! "$@"; then
+        log "$name failed."
+        failed+=("$name")
+    fi
+}
+
+update_apt() {
+    local apt=(apt-get -q -y -o DPkg::Lock::Timeout=900
+               -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+    export DEBIAN_FRONTEND=noninteractive
+    # Services are restarted afterwards (or the machine reboots), so stop
+    # needrestart from restarting them mid-upgrade, including this one.
+    export NEEDRESTART_SUSPEND=1
+    dpkg --force-confdef --force-confold --configure -a &&
+        "${apt[@]}" update &&
+        "${apt[@]}" full-upgrade &&
+        "${apt[@]}" autoremove --purge &&
+        "${apt[@]}" autoclean
+}
+
+update_snaps() {
+    timeout 1h snap refresh
+}
+
+update_flatpaks() {
+    timeout 1h flatpak update -y --noninteractive
+}
+
+rebuild_music_site() {
+    local dir
+    dir="$(systemctl show -p WorkingDirectory --value "$MUSIC_UNIT")"
+    [ -n "$dir" ] && [ -d "$dir" ] || {
+        log "No compose project for $MUSIC_UNIT."
+        return 1
+    }
+    (cd "$dir" && timeout 1h docker compose build --pull --no-cache) &&
+        docker image prune -f >/dev/null
+}
+
+waited=0
+while reason="$(busy_reason)"; do
+    if [ "$waited" -ge "$MAX_WAIT_MIN" ]; then
+        log "Still busy after ${MAX_WAIT_MIN} min ($reason); skipping until the next window."
+        exit 0
+    fi
+    [ "$waited" -eq 0 ] && log "Waiting: $reason."
+    sleep 60
+    waited=$((waited + 1))
+done
+
+log "Starting maintenance."
+# Close the kiosk session so Firefox isn't running while it updates. If the
+# job dies before rebooting, bring the login screen back.
+rebooting=0
+trap '[ "$rebooting" = 1 ] || systemctl start --no-block lightdm.service' EXIT
+trap 'exit 1' TERM INT
+systemctl stop lightdm.service 2>/dev/null || true
+
+step "apt upgrade" update_apt
+command -v snap >/dev/null && step "snap refresh" update_snaps
+command -v flatpak >/dev/null && step "flatpak update" update_flatpaks
+if systemctl is-enabled --quiet "$MUSIC_UNIT" 2>/dev/null && command -v docker >/dev/null; then
+    step "music site image" rebuild_music_site
+fi
+
+if [ "${#failed[@]}" -gt 0 ]; then
+    log "Maintenance finished with failures: ${failed[*]}."
+else
+    log "Maintenance finished; everything is up to date."
+fi
+
+if [ "$REBOOT" = 1 ]; then
+    log "Rebooting."
+    rebooting=1
+    systemctl reboot
+else
+    systemctl try-restart "$MUSIC_UNIT"
+fi

@@ -1,7 +1,9 @@
 [Unit]
 Description=Watch for kiosk logout requests
 Wants=kiosk-web.service
-After=kiosk-web.service
+# No After=kiosk-web.service: path units start before basic.target and
+# kiosk-web after network.target, so that would be an ordering cycle.
+# The watched path can appear later; systemd watches for its creation.
 
 [Path]
 PathExists=/run/kiosk-session-request/logout
